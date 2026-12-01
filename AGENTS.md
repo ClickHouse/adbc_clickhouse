@@ -1,3 +1,28 @@
+# Communication style
+
+- Follow ASD-STE100
+
+# Pull requests
+
+## CHANGELOG
+
+- **Do not** edit `CHANGELOG.md`. Parallel pull requests that edit this file conflict.
+- Write the CHANGELOG entry in the pull request description.
+- Write one short sentence if possible. Tell what changes for the user.
+- Put the entry under a section name that `CHANGELOG.md` uses: `Breaking`, `Added`, `Changed` or `Fixed`.
+- End the entry with a link to the pull request, not to the issue. If you do not know the pull request number yet, open the pull request first, then update the description.
+- If the change has no effect on users (for example tests, CI or refactoring), write "No CHANGELOG entry".
+
+Example:
+
+~~~md
+### Fixed
+
+* Changed `Connection::get_table_schema()` to return `Decimal128` for all decimal types to match server behavior. ([#78])
+
+[#78]: https://github.com/ClickHouse/adbc_clickhouse/pull/78
+~~~
+
 # Agent context
 
 A primer for AI agents working on this repository. Read this before doing substantive work. **Update this file when a conversation surfaces a new architectural fact, library quirk, repo convention, or validation source worth preserving for future chats.**
@@ -33,6 +58,8 @@ A primer for AI agents working on this repository. Read this before doing substa
 - **`arrow-ipc::StreamDecoder::finish()` only inspects state, doesn't mutate it.** Safe to call multiple times. It also catches every partial-data / truncated-stream scenario with `IpcError("Unexpected End of Stream")`, so this driver doesn't need to re-validate that.
 - **`SchemaRef = Arc<Schema>`.** Existing codebase convention is `Schema::new(...).into()` / `Schema::empty().into()`, *not* `Arc::new(Schema::...)`. The `Arc::new` form is only used here for `Runtime` and `Client`.
 
+- **`adbc_ffi` buffers Database/Connection options before `Init`.** `driver_exporter.rs` `database_set_option_impl` / `connection_set_option_impl` store pre-init options in a map and return `OK` for any key (read-back comes from that map too); the driver only sees them when `Init` replays them through `set_option`, so pre-init validation errors surface at `AdbcDatabaseInit` / `AdbcConnectionInit`. Rust-API tests (`test_database()`) only exercise the post-init path.
+
 ## Related local repos worth referencing
 
 - `/Users/josemunoz/repos/clickhouse-rs` — the underlying ClickHouse client. Useful files: `src/response.rs` (HTTP error filtering), `src/cursors/*` (fused stream behavior), `src/query.rs` (`fetch_bytes` / `execute`).
@@ -57,6 +84,12 @@ When making claims about library behavior:
 ## Issue tracker
 
 - `ClickHouse/adbc_clickhouse` on GitHub. Use the `gh` CLI: `gh issue view <n>`, `gh api repos/ClickHouse/adbc_clickhouse/issues/comments/<id>`.
+
+## Issue triage
+
+- To set, check, or explain the Priority of an issue, follow [`.claude/skills/issue-priority/SKILL.md`](.claude/skills/issue-priority/SKILL.md). It is the single source of truth for the priority rules.
+- To classify an issue (its impacts, its area, and its native classes), follow [`.claude/skills/issue-classification/SKILL.md`](.claude/skills/issue-classification/SKILL.md).
+- A vulnerability that is not public yet goes into a private security report (**Security** → **Report a vulnerability**), never into an issue or a pull request. The classification skill defines such a vulnerability, and the priority skill says how to handle the public issue.
 
 ## Recent context
 
