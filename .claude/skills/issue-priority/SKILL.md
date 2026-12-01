@@ -191,9 +191,6 @@ Apply them in this order:
    `v0.1.2` and `v0.1.1`). A defect that only `main` has (after the latest
    tag) is not a release regression: no modifier, but write "unreleased
    regression" in the reason, so that it is fixed before the next release.
-5. **Customer request in Linear.** The issue links (`linear.app`) a Linear
-   issue for a customer request: up one level, but never to `Urgent` (`High`
-   stays `High`).
 
 A defect on the read path (the result of a query, `src/reader.rs`,
 `get_table_schema()`) that does not panic gets neither of rules 2 and 3. So at
