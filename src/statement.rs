@@ -25,7 +25,6 @@ use crate::options::OptionValueExt;
 use crate::writer::ArrowStreamWriter;
 use crate::{AugmentedClient, Result, TokioContext, options, random_id};
 use clickhouse::_priv::sql_escape_identifier;
-use clickhouse_ext_arrow::ArrowQueryExt;
 
 #[cfg(doc)]
 use adbc_core::options::IngestMode;
@@ -965,9 +964,6 @@ fn fetch_blocking(
     sql: &str,
     bind: Option<BindType>,
 ) -> Result<ArrowStreamReader, Error> {
-    // `ArrowQueryExt::fetch_arrow()` spawns a task internally.
-    // This whole function could just be inside a `tokio.block_on()`
-    // but that results in a larger generated future type
     let _guard = tokio.enter();
 
     // Raw so a literal `?` is not treated as a bind placeholder;
@@ -975,7 +971,7 @@ fn fetch_blocking(
     let mut query = client.query_raw(sql);
     query = bind_query(query, bind)?;
 
-    let cursor = query.fetch_arrow().map_err(|e| {
+    let cursor = query.fetch_bytes("ArrowStream").map_err(|e| {
         Error::with_message_and_status(format!("error executing query: {e}"), Status::Internal)
     })?;
 

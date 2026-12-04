@@ -101,7 +101,7 @@ use adbc_core::options::{InfoCode, ObjectDepth, OptionConnection, OptionDatabase
 use adbc_core::{Connection, Database, Driver, Optionable, schemas};
 use arrow_array::{RecordBatchIterator, RecordBatchReader, record_batch};
 use arrow_schema::Schema;
-use clickhouse::Client;
+use clickhouse::{Client, Compression};
 use rand::distr::{Alphanumeric, SampleString};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
@@ -381,6 +381,9 @@ impl Database for ClickhouseDatabase {
         // if it tries to hop runtimes in the current-thread case.
         // TODO: configure the HTTP client to pool only a single connection (necessary?)
         let mut client = Client::default()
+            // ClickHouse's HTTP LZ4 compression (`Accept-Encoding: lz4`) adds ~70ms+ overhead
+            // per 8MB payload; ArrowStream uses Arrow IPC's native `lz4_frame` compression instead.
+            .with_compression(Compression::None)
             // Default `product_info` that should always be included
             // Note: we don't apply `self.product_info` at this level in case it's set
             // to a different value at a lower level; `AugmentedClient` covers that.
