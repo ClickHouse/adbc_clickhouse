@@ -66,6 +66,31 @@ fn basic_query() {
 }
 
 #[test]
+fn query_with_arrow_compression_settings() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+
+    for method in ["lz4_frame", "none"] {
+        let mut statement = conn.new_statement().unwrap();
+        statement
+            .set_option(
+                "clickhouse.setting.output_format_arrow_compression_method".into(),
+                method.into(),
+            )
+            .unwrap();
+        statement
+            .set_sql_query("SELECT number, toFloat64(number) AS f FROM system.numbers LIMIT 100")
+            .unwrap();
+
+        let reader = statement.execute().unwrap();
+        let schema = reader.schema();
+        let batches = reader.collect::<Result<Vec<_>, _>>().unwrap();
+        let joined = arrow::compute::concat_batches(&schema, &batches).unwrap();
+        assert_eq!(joined.num_rows(), 100, "compression method {method}");
+    }
+}
+
+#[test]
 fn query_with_bind_params() {
     let db = test_database();
     let mut conn = db.new_connection().unwrap();

@@ -1,13 +1,16 @@
 use crate::TokioContext;
 use arrow_array::{RecordBatch, RecordBatchReader};
+use arrow_buffer::Buffer;
+use arrow_ipc::reader::StreamDecoder;
 use arrow_schema::{ArrowError, Schema, SchemaRef};
-use clickhouse_ext_arrow::ArrowCursor;
-
 use clickhouse::error::Error as ChError;
+use clickhouse::query::BytesCursor;
 
 pub(crate) struct ArrowStreamReader {
     tokio: TokioContext,
-    cursor: ArrowCursor,
+    cursor: BytesCursor,
+    buffer: Buffer,
+    decoder: StreamDecoder,
     schema: SchemaRef,
     first_batch: Option<RecordBatch>,
 }
@@ -15,24 +18,49 @@ pub(crate) struct ArrowStreamReader {
 impl ArrowStreamReader {
     pub(crate) async fn begin(
         tokio: TokioContext,
-        mut cursor: ArrowCursor,
+        mut cursor: BytesCursor,
     ) -> Result<Self, ArrowError> {
+        let mut buffer = Buffer::default();
+        let mut decoder = StreamDecoder::new();
+
         // We need to read the schema message so that `RecordBatchReader::schema()` is infallible.
         // This entails reading up to, and storing, the first record batch if applicable.
-        let first_batch = cursor.next().await.map_err(ch_error_to_arrow_error)?;
+        let first_batch = next_batch(&mut cursor, &mut buffer, &mut decoder).await?;
 
-        let schema = cursor
+        let schema = decoder
             .schema()
             // Empty result, possibly because the query was DDL; don't error.
             // https://github.com/ClickHouse/adbc_clickhouse/issues/49
             .unwrap_or_else(|| Schema::empty().into());
 
         Ok(Self {
-            tokio: tokio.clone(),
+            tokio,
             cursor,
+            buffer,
+            decoder,
             schema,
             first_batch,
         })
+    }
+}
+
+async fn next_batch(
+    cursor: &mut BytesCursor,
+    buffer: &mut Buffer,
+    decoder: &mut StreamDecoder,
+) -> Result<Option<RecordBatch>, ArrowError> {
+    loop {
+        if buffer.is_empty() {
+            let Some(bytes) = cursor.next().await.map_err(ch_error_to_arrow_error)? else {
+                decoder.finish()?;
+                return Ok(None);
+            };
+            *buffer = bytes.into();
+        }
+
+        if let Some(batch) = decoder.decode(buffer)? {
+            return Ok(Some(batch));
+        }
     }
 }
 
@@ -51,18 +79,15 @@ impl Iterator for ArrowStreamReader {
         }
 
         self.tokio
-            .block_on(self.cursor.next())
-            .map_err(ch_error_to_arrow_error)
+            .block_on(next_batch(
+                &mut self.cursor,
+                &mut self.buffer,
+                &mut self.decoder,
+            ))
             .transpose()
     }
 }
 
 fn ch_error_to_arrow_error(e: ChError) -> ArrowError {
-    if let ChError::Other(e) = e {
-        return e
-            .downcast::<ArrowError>()
-            .map_or_else(ArrowError::ExternalError, |e| *e);
-    }
-
     ArrowError::ExternalError(e.into())
 }
