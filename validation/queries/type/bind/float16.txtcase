@@ -1,6 +1,7 @@
 // part: metadata
 
 [tags]
+# https://github.com/ClickHouse/adbc_clickhouse/issues/118
 broken-driver = "Float16 parameters are not supported"
 
 // part: bind_query

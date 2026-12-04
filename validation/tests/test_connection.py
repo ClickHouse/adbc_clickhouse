@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import adbc_driver_manager.dbapi
 import adbc_drivers_validation.tests.connection as connection_tests
 
 from . import clickhouse
@@ -26,12 +27,20 @@ def pytest_generate_tests(metafunc) -> None:
 
 class TestConnection(Base):
     # https://github.com/ClickHouse/adbc_clickhouse/issues/9
-    test_get_info = xfail(Base.test_get_info, "get_info() is not implemented")
+    test_get_info = xfail(
+        Base.test_get_info,
+        "get_info() is not implemented",
+        raises=adbc_driver_manager.dbapi.NotSupportedError,
+    )
     test_get_info_arrow_version = xfail(
-        Base.test_get_info_arrow_version, "get_info() is not implemented"
+        Base.test_get_info_arrow_version,
+        "get_info() is not implemented",
+        raises=adbc_driver_manager.dbapi.NotSupportedError,
     )
 
+    # https://github.com/ClickHouse/adbc_clickhouse/issues/114
     test_get_table_schema_not_found = xfail(
         Base.test_get_table_schema_not_found,
         "returns INTERNAL instead of NOT_FOUND for a table that doesn't exist",
+        raises=adbc_driver_manager.dbapi.InternalError,
     )

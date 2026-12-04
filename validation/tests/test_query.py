@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import adbc_driver_manager.dbapi
 import adbc_drivers_validation.tests.query as query_tests
 import pytest
 
@@ -32,30 +33,48 @@ class _UncheckedTypeNameQuirks(clickhouse.ClickHouseQuirks):
 
 
 _GET_TABLE_SCHEMA_XFAILS = {
+    # https://github.com/ClickHouse/adbc_clickhouse/issues/115
     **{
-        f"type/select/timestamp{p}": "get_table_schema() omits the server time zone "
-        "that query results carry for `DateTime64` without a time zone"
+        f"type/select/timestamp{p}": (
+            "get_table_schema() omits the server time zone "
+            "that query results carry for `DateTime64` without a time zone",
+            AssertionError,
+        )
         for p in range(10)
     },
-    "type/select/time": "get_table_schema() doesn't map `Time64` to Arrow",
+    # https://github.com/ClickHouse/adbc_clickhouse/issues/116
+    "type/select/time": (
+        "get_table_schema() doesn't map `Time64` to Arrow",
+        adbc_driver_manager.dbapi.NotSupportedError,
+    ),
 }
 
 
 class TestQuery(Base):
     def test_get_table_schema(self, request, driver, conn, query, query_setup) -> None:
-        if reason := _GET_TABLE_SCHEMA_XFAILS.get(query.name):
-            request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
+        if xfail_args := _GET_TABLE_SCHEMA_XFAILS.get(query.name):
+            reason, raises = xfail_args
+            request.applymarker(
+                pytest.mark.xfail(reason=reason, raises=raises, strict=True)
+            )
         # `get_table_schema()` sets `CLICKHOUSE:type`, but query results don't, and the
         # suite has one switch (`metadata_type_name`) for both. Don't check the type name.
         super().test_get_table_schema(
             _UncheckedTypeNameQuirks(), conn, query, query_setup
         )
 
+    # https://github.com/ClickHouse/adbc_clickhouse/issues/118
     test_query_bind_dictionary = xfail(
         Base.test_query_bind_dictionary,
         "dictionary-encoded parameters are not supported",
+        raises=adbc_driver_manager.dbapi.ProgrammingError,
     )
+    # A documented limit (`Statement::bind()` and `Statement::execute()` docs)
     test_query_bind_stream = xfail(
         Base.test_query_bind_stream,
         "a query (not an insert) accepts only one bound row per execution",
+        raises=(
+            adbc_driver_manager.dbapi.ProgrammingError,
+            adbc_driver_manager.dbapi.DataError,
+        ),
     )

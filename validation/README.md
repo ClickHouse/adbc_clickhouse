@@ -7,7 +7,10 @@ so it also tests the FFI layer.
 ## Running
 
 Requires [uv](https://docs.astral.sh/uv/) and a ClickHouse server (`docker compose up -d clickhouse`
-from the repository root).
+from the repository root). The server must use the time zone UTC, as the Docker image does:
+the timestamp cases expect it. So the bind cases cannot show
+[#109](https://github.com/ClickHouse/adbc_clickhouse/issues/109), which shifts a bound timestamp
+by the UTC offset of the server time zone.
 
 ```sh
 cargo build --features ffi

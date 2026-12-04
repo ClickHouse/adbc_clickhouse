@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import adbc_driver_manager
+import adbc_driver_manager.dbapi
 import adbc_drivers_validation.tests.ingest as ingest_tests
 import pyarrow
 import pytest
@@ -96,7 +96,11 @@ def _create_table(cursor, driver, table_name: str, schema: pyarrow.Schema) -> No
 # Only `adbc.ingest.mode.append` is implemented, and most tests start with `create`
 # https://github.com/ClickHouse/adbc_clickhouse/issues/59
 def needs_ingest_modes(test):
-    return xfail(test, "ingest modes other than append are not implemented")
+    return xfail(
+        test,
+        "ingest modes other than append are not implemented",
+        raises=adbc_driver_manager.dbapi.NotSupportedError,
+    )
 
 
 class TestIngest(Base):
@@ -130,8 +134,12 @@ class TestIngest(Base):
             driver.try_drop_table(cursor, table_name=table_name)
             _create_table(cursor, driver, table_name, data.schema)
             with driver.setup_statement(query, cursor):
-                assert cursor.adbc_ingest(table_name, data, mode="append") == -1
-                assert cursor.adbc_ingest(table_name, data2, mode="append") == -1
+                for batch in (data, data2):
+                    modified = cursor.adbc_ingest(table_name, batch, mode="append")
+                    if driver.features.statement_rows_affected:
+                        assert modified == len(batch)
+                    else:
+                        assert modified == -1
 
         columns = ", ".join(driver.quote_identifier(f.name) for f in data.schema)
         with conn.cursor() as cursor:
@@ -155,8 +163,10 @@ class TestIngest(Base):
             query.metadata(),
         )
 
+    # https://github.com/ClickHouse/adbc_clickhouse/issues/117
     @pytest.mark.xfail(
-        reason="appending a mismatched schema fails with INTERNAL, not ALREADY_EXISTS"
+        reason="appending a mismatched schema fails with INTERNAL, not ALREADY_EXISTS",
+        raises=AssertionError,
     )
     def test_append_existing_table_schema_mismatch(self, driver, conn, query) -> None:
         """`test_append_schema_mismatch` on a table created with SQL."""

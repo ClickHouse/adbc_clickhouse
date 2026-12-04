@@ -57,6 +57,16 @@ class ClickHouseQuirks(model.DriverQuirks):
     def quote_one_identifier(self, identifier: str) -> str:
         return f"`{identifier}`"
 
+    def query_override(self, context: str, default: str) -> str:
+        if context == "TestStatement.test_rows_affected.create_table":
+            # The test runs a lightweight `UPDATE`, which needs the block columns.
+            # `ORDER BY tuple()`, because it updates `id`.
+            return (
+                f"{default} ENGINE = MergeTree ORDER BY tuple() SETTINGS "
+                "enable_block_number_column = 1, enable_block_offset_column = 1"
+            )
+        return default
+
     def split_statement(self, statement: str) -> list[str]:
         return quirks.split_statement(statement)
 
