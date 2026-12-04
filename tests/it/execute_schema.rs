@@ -234,3 +234,31 @@ fn bound_parameters() {
         RecordBatch::try_new(expected.into(), vec![create_array!(Int32, [2])]).unwrap()
     );
 }
+
+#[test]
+fn trailing_semicolon_and_comments() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+
+    for sql in [
+        "SELECT 1 AS x;",
+        "SELECT 1 AS x ;\n",
+        "SELECT 1 AS x -- comment",
+        "SELECT 1 AS x # comment",
+        "SELECT 1 AS x /* comment */",
+        "SELECT 1 AS x -- comment\n;",
+    ] {
+        let mut statement = conn.new_statement().unwrap();
+        statement.set_sql_query(sql).unwrap();
+
+        let schema = statement
+            .execute_schema()
+            .unwrap_or_else(|e| panic!("{sql:?}: {e:?}"));
+
+        assert_eq!(
+            without_clickhouse_type(&schema),
+            Schema::new(vec![Field::new("x", DataType::UInt8, false)]),
+            "{sql:?}"
+        );
+    }
+}

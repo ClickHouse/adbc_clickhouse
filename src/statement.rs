@@ -300,7 +300,11 @@ impl Statement for ClickhouseStatement {
             _ => None,
         };
 
-        let query = bind_query(self.client.query_raw(&format!("DESCRIBE ({sql})")), params)?;
+        // A trailing `;` must not be in the parentheses,
+        // and a trailing line comment must not hide the closing parenthesis.
+        let subquery = sql.trim_end().trim_end_matches(';');
+        let query = self.client.query_raw(&format!("DESCRIBE ({subquery}\n)"));
+        let query = bind_query(query, params)?;
 
         self.tokio
             .block_on(schema::of_query(&self.client, query, sql))
