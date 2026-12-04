@@ -1,6 +1,7 @@
 use adbc_core::error::{Error, Status};
 use arrow_schema::{DataType, Field, Fields, Schema, TimeUnit};
 use clickhouse::Client;
+use clickhouse::query::Query;
 use clickhouse_types::DataTypeNode;
 use clickhouse_types::data_types::{DateTimePrecision, DecimalType, EnumType};
 use serde::{Deserialize, Deserializer};
@@ -176,12 +177,13 @@ pub async fn of_table(
     Ok(Schema::new(fields))
 }
 
-pub async fn of_query(client: &Client, sql: &str) -> adbc_core::error::Result<Schema> {
+pub async fn of_query(
+    client: &Client,
+    query: Query,
+    sql: &str,
+) -> adbc_core::error::Result<Schema> {
     // get arrow schema of result set without executing
     // mirrors of_table()
-
-    // wraps query in DESCRIBE
-    let query = client.query_raw(&format!("DESCRIBE ({sql})"));
 
     // following code copied from of_table
     // with appropriate modifications

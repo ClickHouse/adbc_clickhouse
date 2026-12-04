@@ -252,6 +252,10 @@ impl Statement for ClickhouseStatement {
         execute_streaming_ingest(&self.client, &self.tokio, ingest, stream)
     }
 
+    /// Get the schema of the result set of the SQL query, without executing the query.
+    ///
+    /// Parameters bound with [`Self::bind()`] or [`Self::bind_stream()`] are sent with the query.
+    /// They stay bound for [`Self::execute()`].
     fn execute_schema(&mut self) -> adbc_core::error::Result<Schema> {
         // copying logic from execute
         let sql = match &self.mode {
@@ -284,8 +288,22 @@ impl Statement for ClickhouseStatement {
                 sql
             }
         };
-        // copying return structure of get_table_schema()
-        self.tokio.block_on(schema::of_query(&self.client, sql))
+
+        // `execute()` binds the same parameters later, so a bound stream is kept as its batch.
+        self.bind = match self.bind.take() {
+            Some(BindType::Stream(stream)) => read_single_batch(stream)?.map(BindType::Single),
+            bind => bind,
+        };
+
+        let params = match &self.bind {
+            Some(BindType::Single(batch)) => Some(BindType::Single(batch.clone())),
+            _ => None,
+        };
+
+        let query = bind_query(self.client.query_raw(&format!("DESCRIBE ({sql})")), params)?;
+
+        self.tokio
+            .block_on(schema::of_query(&self.client, query, sql))
     }
 
     /// # Not Implemented
@@ -637,17 +655,8 @@ fn bind_query(mut query: Query, bind: Option<BindType>) -> Result<Query, Error> 
         //
         // I don't think the Arrow team want to commit to those semantics until we have a
         // multi-result-set API: https://github.com/apache/arrow-adbc/pull/3871
-        Some(BindType::Stream(mut stream)) => {
-            let args = stream.next().transpose()?;
-
-            if stream.next().transpose()?.is_some() {
-                return Err(Error::with_message_and_status(
-                    "received more than one record batch from `Statement::bind_stream`",
-                    Status::InvalidData,
-                ));
-            }
-
-            if let Some(args) = args {
+        Some(BindType::Stream(stream)) => {
+            if let Some(args) = read_single_batch(stream)? {
                 query = bind_record_batch(query, args)?;
             }
         }
@@ -658,6 +667,21 @@ fn bind_query(mut query: Query, bind: Option<BindType>) -> Result<Query, Error> 
     }
 
     Ok(query)
+}
+
+fn read_single_batch(
+    mut stream: Box<dyn RecordBatchReader + Send>,
+) -> Result<Option<RecordBatch>, Error> {
+    let batch = stream.next().transpose()?;
+
+    if stream.next().transpose()?.is_some() {
+        return Err(Error::with_message_and_status(
+            "received more than one record batch from `Statement::bind_stream`",
+            Status::InvalidData,
+        ));
+    }
+
+    Ok(batch)
 }
 
 fn bind_record_batch(mut query: Query, batch: RecordBatch) -> Result<Query, Error> {

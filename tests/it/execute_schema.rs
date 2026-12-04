@@ -2,7 +2,9 @@ use crate::test_database;
 use adbc_core::error::Status;
 use adbc_core::options::OptionStatement;
 use adbc_core::{Connection, Database, Optionable, Statement};
-use arrow_array::RecordBatchReader;
+use arrow_array::{
+    RecordBatch, RecordBatchIterator, RecordBatchReader, create_array, record_batch,
+};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 
 /// `execute_schema()` adds `CLICKHOUSE:type` metadata to each field, `execute()` does not.
@@ -195,4 +197,40 @@ fn format_settings() {
 
     let reader = statement.execute().unwrap();
     assert_eq!(*reader.schema(), expected);
+}
+
+#[test]
+fn bound_parameters() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+
+    let mut statement = conn.new_statement().unwrap();
+    statement.set_sql_query("SELECT {x:Int32} AS x").unwrap();
+
+    let expected = Schema::new(vec![Field::new("x", DataType::Int32, false)]);
+
+    statement
+        .bind(record_batch!(("x", Int32, [1])).unwrap())
+        .unwrap();
+
+    let schema = statement.execute_schema().unwrap();
+    assert_eq!(without_clickhouse_type(&schema), expected);
+
+    let params = record_batch!(("x", Int32, [2])).unwrap();
+    statement
+        .bind_stream(Box::new(RecordBatchIterator::new(
+            [Ok(params.clone())],
+            params.schema(),
+        )))
+        .unwrap();
+
+    let schema = statement.execute_schema().unwrap();
+    assert_eq!(without_clickhouse_type(&schema), expected);
+
+    // The parameters stay bound for `execute()`.
+    let mut reader = statement.execute().unwrap();
+    assert_eq!(
+        reader.next().unwrap().unwrap(),
+        RecordBatch::try_new(expected.into(), vec![create_array!(Int32, [2])]).unwrap()
+    );
 }
