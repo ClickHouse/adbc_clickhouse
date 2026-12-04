@@ -92,11 +92,21 @@ impl Settings {
 
         client
             .query_raw(&sql)
-            .fetch_one::<Self>()
+            // Not `fetch_one()`: it drops the response before its end. The server can then still
+            // run the query when the next query with the same query ID arrives, and that query
+            // fails with `QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING`.
+            .fetch_all::<Self>()
             .await
             .map_err(|e| {
                 Error::with_message_and_status(
                     format!("error fetching Arrow format settings: {e}"),
+                    Status::Internal,
+                )
+            })?
+            .pop()
+            .ok_or_else(|| {
+                Error::with_message_and_status(
+                    "error fetching Arrow format settings: no row returned",
                     Status::Internal,
                 )
             })
