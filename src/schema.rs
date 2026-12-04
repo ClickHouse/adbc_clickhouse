@@ -5,6 +5,7 @@ use clickhouse::query::Query;
 use clickhouse_types::DataTypeNode;
 use clickhouse_types::data_types::{DateTimePrecision, DecimalType, EnumType};
 use serde::{Deserialize, Deserializer};
+use std::collections::HashMap;
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -30,6 +31,9 @@ struct Settings {
     /// <https://clickhouse.com/docs/operations/settings/formats#output_format_arrow_fixed_string_as_fixed_byte_array>
     #[serde(deserialize_with = "deserialize_bool_setting")]
     fixed_string_as_fixed_byte_array: bool,
+    /// <https://clickhouse.com/docs/operations/settings/formats#output_format_arrow_uuid_as_fixed_byte_array>
+    #[serde(deserialize_with = "deserialize_bool_setting")]
+    uuid_as_fixed_byte_array: bool,
     /// <https://clickhouse.com/docs/operations/settings/formats#output_format_arrow_low_cardinality_as_dictionary>
     #[serde(deserialize_with = "deserialize_bool_setting")]
     low_cardinality_as_dictionary: bool,
@@ -54,6 +58,7 @@ impl Default for Settings {
         Settings {
             string_as_string: false,
             fixed_string_as_fixed_byte_array: true,
+            uuid_as_fixed_byte_array: false,
             low_cardinality_as_dictionary: false,
             use_signed_indexes_for_dictionary: false,
             use_64_bit_indexes_for_dictionary: false,
@@ -68,6 +73,7 @@ impl Settings {
         let settings = [
             "string_as_string",
             "fixed_string_as_fixed_byte_array",
+            "uuid_as_fixed_byte_array",
             "low_cardinality_as_dictionary",
             "use_signed_indexes_for_dictionary",
             "use_64_bit_indexes_for_dictionary",
@@ -232,18 +238,45 @@ fn column_to_arrow(column: &Column, settings: &Settings) -> Result<Field> {
         )
     })?;
 
-    // CH defaults to not-null
-    let mut nullable = false;
-
-    let ty = ch_type_to_arrow(settings, &ch_type, &mut nullable)?;
-
-    let mut field = Field::new(&column.name, ty, nullable);
+    let mut field = ch_field_to_arrow(settings, &column.name, &ch_type)?;
 
     field
         .metadata_mut()
         .insert("CLICKHOUSE:type".to_string(), column.r#type.to_string());
 
     Ok(field)
+}
+
+fn ch_field_to_arrow(
+    settings: &Settings,
+    name: impl Into<String>,
+    ch_type: &DataTypeNode,
+) -> Result<Field> {
+    // CH defaults to not-null
+    let mut nullable = false;
+
+    let ty = ch_type_to_arrow(settings, ch_type, &mut nullable)?;
+
+    let field = Field::new(name, ty, nullable);
+
+    // The server adds the `arrow.uuid` extension metadata to each `UUID` field:
+    // https://github.com/ClickHouse/ClickHouse/blob/0f044f7258239927b296d9c92bdc1c61b8894dc9/src/Processors/Formats/Impl/ArrowIPC/SchemaConverter.cpp#L894-L901
+    if !is_uuid(ch_type) || settings.uuid_as_fixed_byte_array {
+        return Ok(field);
+    }
+
+    Ok(field.with_metadata(HashMap::from([
+        ("ARROW:extension:name".to_string(), "arrow.uuid".to_string()),
+        ("ARROW:extension:metadata".to_string(), String::new()),
+    ])))
+}
+
+fn is_uuid(ch_type: &DataTypeNode) -> bool {
+    match ch_type {
+        DataTypeNode::UUID => true,
+        DataTypeNode::Nullable(inner) | DataTypeNode::LowCardinality(inner) => is_uuid(inner),
+        _ => false,
+    }
 }
 
 // https://github.com/ClickHouse/ClickHouse/blob/3196ab525aa6f1fef8d367db7610b765f7737f01/src/Processors/Formats/Impl/CHColumnToArrowColumn.cpp#L939
@@ -294,9 +327,9 @@ fn ch_type_to_arrow(
                 Ok(DataType::Binary)
             }
         }
-        // Surprisingly, I don't see a mapping for UUID in the CH code despite it being supported as
-        // a canonical extension type in Arrow: https://arrow.apache.org/docs/format/CanonicalExtensions.html#uuid
-        // DataTypeNode::UUID => {}
+        // The field gets the `arrow.uuid` extension metadata in `ch_field_to_arrow()`.
+        // https://github.com/ClickHouse/ClickHouse/blob/0f044f7258239927b296d9c92bdc1c61b8894dc9/src/Processors/Formats/Impl/ArrowIPC/SchemaConverter.cpp#L788-L794
+        DataTypeNode::UUID => Ok(DataType::FixedSizeBinary(16)),
         // https://github.com/ClickHouse/ClickHouse/blob/3196ab525aa6f1fef8d367db7610b765f7737f01/src/Processors/Formats/Impl/CHColumnToArrowColumn.cpp#L86
         DataTypeNode::Date => Ok(DataType::UInt16),
         DataTypeNode::Date32 => Ok(DataType::Date32),
@@ -318,12 +351,9 @@ fn ch_type_to_arrow(
         // Note: LowCardinality is not necessarily as simple as unwrapping the type
         DataTypeNode::LowCardinality(inner) => low_cardinality_to_arrow(settings, inner, nullable),
         // https://github.com/ClickHouse/ClickHouse/blob/3196ab525aa6f1fef8d367db7610b765f7737f01/src/Processors/Formats/Impl/CHColumnToArrowColumn.cpp#L976-L983
-        DataTypeNode::Array(inner) => {
-            let mut nullable = false;
-            let item_ty = ch_type_to_arrow(settings, inner, &mut nullable)?;
-
-            Ok(DataType::List(Field::new("item", item_ty, nullable).into()))
-        }
+        DataTypeNode::Array(inner) => Ok(DataType::List(
+            ch_field_to_arrow(settings, "item", inner)?.into(),
+        )),
         DataTypeNode::Tuple(types) => tuple_to_struct(settings, types),
         DataTypeNode::Enum(enum_ty, _) => match enum_ty {
             // https://github.com/ClickHouse/ClickHouse/blob/3196ab525aa6f1fef8d367db7610b765f7737f01/src/Processors/Formats/Impl/CHColumnToArrowColumn.cpp#L75
@@ -407,19 +437,14 @@ fn arrow_map(
     key_ty: &DataTypeNode,
     val_ty: &DataTypeNode,
 ) -> Result<DataType> {
-    let key_ty = ch_type_to_arrow(settings, key_ty, &mut false)?;
-
-    let mut val_nullable = false;
-    let val_ty = ch_type_to_arrow(settings, val_ty, &mut val_nullable)?;
+    let key = ch_field_to_arrow(settings, "key", key_ty)?.with_nullable(false);
+    let value = ch_field_to_arrow(settings, "value", val_ty)?;
 
     // `arrow::map()` in C++, defined here (`keys_sorted` defaults to `false`):
     // https://github.com/apache/arrow/blob/07e784ca5032f5e17fe648100a9863e7114cb620/cpp/src/arrow/type.cc#L3217-L3221
     // ultimately calls the `MapType` constructors here:
     // https://github.com/apache/arrow/blob/07e784ca5032f5e17fe648100a9863e7114cb620/cpp/src/arrow/type.cc#L1028-L1043
-    let struct_fields = vec![
-        Field::new("key", key_ty, false),
-        Field::new("value", val_ty, val_nullable),
-    ];
+    let struct_fields = vec![key, value];
 
     Ok(DataType::Map(
         Field::new("entries", DataType::Struct(struct_fields.into()), false).into(),
@@ -434,16 +459,13 @@ fn tuple_to_struct(settings: &Settings, types: &[DataTypeNode]) -> Result<DataTy
         .iter()
         .enumerate()
         .map(|(i, ty)| {
-            let mut nullable = false;
-            let arrow_ty = ch_type_to_arrow(settings, ty, &mut nullable).map_err(|e| Error {
+            ch_field_to_arrow(settings, i.to_string(), ty).map_err(|e| Error {
                 message: format!(
                     "error mapping field {i} of tuple type {types:?}: {}",
                     e.message
                 ),
                 ..e
-            })?;
-
-            Ok(Field::new(i.to_string(), arrow_ty, nullable))
+            })
         })
         .collect::<Result<Fields>>()?;
 

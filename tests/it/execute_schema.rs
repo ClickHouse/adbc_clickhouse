@@ -6,6 +6,7 @@ use arrow_array::{
     RecordBatch, RecordBatchIterator, RecordBatchReader, create_array, record_batch,
 };
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
+use std::collections::HashMap;
 
 /// `execute_schema()` adds `CLICKHOUSE:type` metadata to each field, `execute()` does not.
 fn without_clickhouse_type(schema: &Schema) -> Schema {
@@ -261,4 +262,78 @@ fn trailing_semicolon_and_comments() {
             "{sql:?}"
         );
     }
+}
+
+/// Check that `execute_schema()` returns the schema of the result set of `execute()`.
+fn assert_matches_execute(statement: &mut impl Statement<Option = OptionStatement>) -> Schema {
+    let schema = without_clickhouse_type(&statement.execute_schema().unwrap());
+
+    let reader = statement.execute().unwrap();
+    assert_eq!(schema, *reader.schema());
+
+    schema
+}
+
+#[test]
+fn uuid() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+
+    let mut statement = conn.new_statement().unwrap();
+    statement
+        .set_sql_query(
+            "SELECT generateUUIDv4() AS uuid, \
+             [generateUUIDv4()] AS array, \
+             toNullable(generateUUIDv4()) AS nullable, \
+             map(generateUUIDv4(), 1) AS map",
+        )
+        .unwrap();
+
+    let uuid = |name: &str, nullable: bool| {
+        Field::new(name, DataType::FixedSizeBinary(16), nullable).with_metadata(HashMap::from([
+            ("ARROW:extension:name".to_string(), "arrow.uuid".to_string()),
+            ("ARROW:extension:metadata".to_string(), String::new()),
+        ]))
+    };
+
+    let entries = Field::new(
+        "entries",
+        DataType::Struct(
+            vec![
+                uuid("key", false),
+                Field::new("value", DataType::UInt8, false),
+            ]
+            .into(),
+        ),
+        false,
+    );
+
+    assert_eq!(
+        assert_matches_execute(&mut statement),
+        Schema::new(vec![
+            uuid("uuid", false),
+            Field::new("array", DataType::List(uuid("item", false).into()), false),
+            uuid("nullable", true),
+            Field::new("map", DataType::Map(entries.into(), false), false),
+        ])
+    );
+
+    statement
+        .set_option(
+            "clickhouse.setting.output_format_arrow_uuid_as_fixed_byte_array".into(),
+            "1".into(),
+        )
+        .unwrap();
+    statement
+        .set_sql_query("SELECT generateUUIDv4() AS uuid")
+        .unwrap();
+
+    assert_eq!(
+        assert_matches_execute(&mut statement),
+        Schema::new(vec![Field::new(
+            "uuid",
+            DataType::FixedSizeBinary(16),
+            false
+        )])
+    );
 }
