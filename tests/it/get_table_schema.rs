@@ -1,3 +1,4 @@
+use adbc_core::error::Status;
 use adbc_core::options::OptionDatabase;
 use adbc_core::{Connection, Database, Driver, Optionable, Statement};
 
@@ -474,4 +475,29 @@ Schema {
     metadata: {},
 }"
     );
+}
+
+#[test]
+fn test_get_table_schema_not_found() {
+    let db = crate::test_database();
+    let conn = db.new_connection().unwrap();
+
+    let err = conn
+        .get_table_schema(None, None, "test_get_table_schema_not_found")
+        .unwrap_err();
+    assert_eq!(err.status, Status::NotFound, "{err:?}");
+
+    let err = conn
+        .get_table_schema(None, Some("system"), "test_get_table_schema_not_found")
+        .unwrap_err();
+    assert_eq!(err.status, Status::NotFound, "{err:?}");
+
+    let err = conn
+        .get_table_schema(
+            None,
+            Some("test_get_table_schema_not_found"),
+            "test_get_table_schema_not_found",
+        )
+        .unwrap_err();
+    assert_eq!(err.status, Status::NotFound, "{err:?}");
 }
