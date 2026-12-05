@@ -38,6 +38,11 @@ struct Settings {
     /// <https://clickhouse.com/docs/operations/settings/formats#output_format_arrow_use_64_bit_indexes_for_dictionary>
     #[serde(deserialize_with = "deserialize_bool_setting")]
     use_64_bit_indexes_for_dictionary: bool,
+    /// <https://clickhouse.com/docs/operations/settings/formats#output_format_arrow_date_as_uint16>
+    ///
+    /// Servers before 26.2 do not have this setting and always encode `Date` as `UInt16`.
+    #[serde(deserialize_with = "deserialize_bool_setting_or_true")]
+    date_as_uint16: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +61,7 @@ impl Default for Settings {
             low_cardinality_as_dictionary: false,
             use_signed_indexes_for_dictionary: false,
             use_64_bit_indexes_for_dictionary: false,
+            date_as_uint16: false,
         }
     }
 }
@@ -70,6 +76,7 @@ impl Settings {
             "low_cardinality_as_dictionary",
             "use_signed_indexes_for_dictionary",
             "use_64_bit_indexes_for_dictionary",
+            "date_as_uint16",
         ];
 
         let mut sql = "SELECT ".to_string();
@@ -240,7 +247,8 @@ fn ch_type_to_arrow(
         // a canonical extension type in Arrow: https://arrow.apache.org/docs/format/CanonicalExtensions.html#uuid
         // DataTypeNode::UUID => {}
         // https://github.com/ClickHouse/ClickHouse/blob/3196ab525aa6f1fef8d367db7610b765f7737f01/src/Processors/Formats/Impl/CHColumnToArrowColumn.cpp#L86
-        DataTypeNode::Date => Ok(DataType::UInt16),
+        DataTypeNode::Date if settings.date_as_uint16 => Ok(DataType::UInt16),
+        DataTypeNode::Date => Ok(DataType::Date32),
         DataTypeNode::Date32 => Ok(DataType::Date32),
         // https://github.com/ClickHouse/ClickHouse/blob/3196ab525aa6f1fef8d367db7610b765f7737f01/src/Processors/Formats/Impl/CHColumnToArrowColumn.cpp#L87C1-L87C114
         DataTypeNode::DateTime(_) => Ok(DataType::UInt32),
@@ -435,15 +443,28 @@ fn deserialize_bool_setting<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: Deserializer<'de>,
 {
-    use serde::de::Error;
-
     let Some(s) = Option::<String>::deserialize(deserializer)? else {
         return Ok(false);
     };
 
-    match &*s {
+    parse_bool_setting(&s)
+}
+
+fn deserialize_bool_setting_or_true<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(s) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(true);
+    };
+
+    parse_bool_setting(&s)
+}
+
+fn parse_bool_setting<E: serde::de::Error>(s: &str) -> Result<bool, E> {
+    match s {
         "0" => Ok(false),
         "1" => Ok(true),
-        _ => Err(Error::custom(format!("expected \"0\" or \"1\", got {s:?}"))),
+        _ => Err(E::custom(format!("expected \"0\" or \"1\", got {s:?}"))),
     }
 }

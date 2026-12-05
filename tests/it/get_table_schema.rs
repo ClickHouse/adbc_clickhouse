@@ -312,7 +312,7 @@ Schema {
         },
         Field {
             name: \"time_date\",
-            data_type: UInt16,
+            data_type: Date32,
             metadata: {
                 \"CLICKHOUSE:type\": \"Date\",
             },
@@ -392,7 +392,7 @@ Schema {
         },
         Field {
             name: \"chrono_date\",
-            data_type: UInt16,
+            data_type: Date32,
             metadata: {
                 \"CLICKHOUSE:type\": \"Date\",
             },
@@ -474,4 +474,73 @@ Schema {
     metadata: {},
 }"
     );
+}
+
+#[test]
+fn test_get_table_schema_date_matches_execute() {
+    for date_as_uint16 in [None, Some("1")] {
+        let db = crate::test_database();
+        let mut conn = db.new_connection().unwrap();
+        conn.set_option(
+            "clickhouse.setting.allow_suspicious_low_cardinality_types".into(),
+            "1".into(),
+        )
+        .unwrap();
+
+        if let Some(value) = date_as_uint16 {
+            conn.set_option(
+                "clickhouse.setting.output_format_arrow_date_as_uint16".into(),
+                value.into(),
+            )
+            .unwrap();
+        }
+
+        let mut create_table = conn.new_statement().unwrap();
+        create_table
+            .set_sql_query(
+                "
+                CREATE OR REPLACE TEMPORARY TABLE test_get_table_schema_date
+                (
+                    date              Date,
+                    nullable_date     Nullable(Date),
+                    array_date        Array(Date),
+                    map_date          Map(String, Date),
+                    low_car_date      LowCardinality(Date),
+                    date32            Date32,
+                ) ENGINE Memory;
+            ",
+            )
+            .unwrap();
+        let _ = create_table.execute_update().unwrap();
+
+        let mut insert = conn.new_statement().unwrap();
+        insert
+            .set_sql_query(
+                "INSERT INTO test_get_table_schema_date VALUES \
+                 ('2024-01-15', '2024-01-15', ['2024-01-15'], {'a': '2024-01-15'}, '2024-01-15', '2024-01-15')",
+            )
+            .unwrap();
+        let _ = insert.execute_update().unwrap();
+
+        let table_schema = conn
+            .get_table_schema(None, None, "test_get_table_schema_date")
+            .unwrap();
+
+        let mut select = conn.new_statement().unwrap();
+        select
+            .set_sql_query("SELECT * FROM test_get_table_schema_date")
+            .unwrap();
+        let result_schema = select.execute().unwrap().schema();
+
+        assert_eq!(table_schema.fields().len(), result_schema.fields().len());
+        for (table_field, result_field) in table_schema.fields().iter().zip(result_schema.fields())
+        {
+            assert_eq!(
+                table_field.data_type(),
+                result_field.data_type(),
+                "column {:?}, output_format_arrow_date_as_uint16 = {date_as_uint16:?}",
+                table_field.name(),
+            );
+        }
+    }
 }
