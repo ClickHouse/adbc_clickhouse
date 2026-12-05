@@ -16,11 +16,12 @@ dependencies = [
  "arrow-schema",
  "chrono",
  "clickhouse",
- "clickhouse-ext-arrow",
  "clickhouse-types",
+ "libc",
  "rand 0.10.3",
  "serde",
  "serde_bytes",
+ "socket2",
  "tokio",
  "tracing",
  "url",
@@ -230,6 +231,7 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "flatbuffers",
+ "lz4_flex 0.13.2",
 ]
 
 [[package]]
@@ -479,7 +481,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-tls",
  "hyper-util",
- "lz4_flex",
+ "lz4_flex 0.14.0",
  "rand 0.9.5",
  "rustls",
  "serde",
@@ -489,22 +491,6 @@ dependencies = [
  "tracing",
  "twox-hash",
  "url",
-]
-
-[[package]]
-name = "clickhouse-ext-arrow"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88bd9a00269ad8b3ee94c1e0a055a716be75d26aaf59ce84172690438557bc25"
-dependencies = [
- "arrow-array",
- "arrow-buffer",
- "arrow-ipc",
- "arrow-schema",
- "arrow-select",
- "clickhouse",
- "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -1181,6 +1167,15 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lz4_flex"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a027efd2ad3c4dbb4123b5c018e3efbe7f6236da7c7612f122dad030f5d2de5"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "lz4_flex"

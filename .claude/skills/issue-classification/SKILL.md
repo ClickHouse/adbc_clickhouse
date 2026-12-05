@@ -242,7 +242,7 @@ diagnostics is ADBC (`adbc.h`). The areas cover these parts of the driver:
 | Area | Parts of this driver |
 |---|---|
 | **Connectivity** | The HTTP transport (the `clickhouse` crate), TLS and the TLS features (`native-tls`, `rustls-tls*`), compression on the wire, timeouts, `Connection::cancel()` and `Statement::cancel()`. |
-| **Data types & formats** | The Arrow data of results (`FORMAT ArrowStream`, `clickhouse-ext-arrow`, `src/reader.rs`); the mapping of ClickHouse types to Arrow types in `Connection::get_table_schema()` (`src/schema.rs`, `clickhouse-types`); the conversion of bound Arrow values to ClickHouse parameters (`bind_scalar()` in `src/statement.rs`); the Arrow data that bulk ingest and streaming inserts send (`src/writer.rs`). |
+| **Data types & formats** | The Arrow data of results (`FORMAT ArrowStream`, `arrow-ipc`, `src/reader.rs`); the mapping of ClickHouse types to Arrow types in `Connection::get_table_schema()` (`src/schema.rs`, `clickhouse-types`); the conversion of bound Arrow values to ClickHouse parameters (`bind_scalar()` in `src/statement.rs`); the Arrow data that bulk ingest and streaming inserts send (`src/writer.rs`). |
 | **Queries** | `Statement::set_sql_query()`, `execute()`, and `execute_update()`; query parameters (`Statement::bind()` and `bind_stream()` with one row, server-side `{name:Type}` parameters); the detection of a streaming insert (`INSERT INTO … FORMAT ArrowStream`); the `INSERT` statement that bulk ingest builds from `OptionStatement::TargetTable`, `TargetDbSchema`, and `IngestMode`, with its identifier escaping. |
 | **Configuration** | The options of the database, the connection, and the statement (`OptionDatabase`, `OptionConnection`, `OptionStatement`; set and get), the `clickhouse.setting.<name>` options and their precedence (statement over connection over database), the `clickhouse.client.*` options, and the URI (the `http`, `https`, and `clickhouse` schemes, `?database=`, other URL query parameters, which become settings). |
 | **API & diagnostics** | The ADBC API (the `adbc_core` traits `Driver`, `Database`, `Connection`, `Statement`) and its conformance to `adbc.h`; the C API (feature `ffi`: `AdbcDriverInit()`, `AdbcClickhouseInit()`) as ADBC driver managers use it (Python `adbc_driver_manager`, dbt-fusion); metadata functions (`get_info()`, `get_objects()`, `get_table_types()`, `get_statistics()`); methods that return `NotImplemented`; ADBC status codes and error messages; `tracing` spans. |
@@ -261,8 +261,8 @@ Boundaries for this driver:
 - **Bulk ingest.** Values that arrive wrong in the table have the area Data types & formats.
   Rows that are lost, a server error that the driver ignores, a wrong target table or
   database, a wrong column list, or an ingest mode that does not work have the area Queries.
-- **Crates of clickhouse-rs.** A defect in the crates `clickhouse`, `clickhouse-types`, or
-  `clickhouse-ext-arrow` has the area of the driver behavior that it causes.
+- **Crates of clickhouse-rs.** A defect in the crates `clickhouse` or `clickhouse-types` has
+  the area of the driver behavior that it causes.
 
 **Native code.** This driver has no native code. It uses `ArrowStream` (results, bulk ingest,
 and streaming inserts) and `RowBinaryWithNamesAndTypes` (the queries of `get_table_schema()`,

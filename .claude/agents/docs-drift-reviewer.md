@@ -1,6 +1,6 @@
 ---
 name: docs-drift-reviewer
-description: "Use to check a diff for stale README, CHANGELOG, CONTRIBUTING, agents.md, rustdoc, or validation/README.md. Supply the diff and mode. Returns edits, or report-only findings with exact files and sections."
+description: "Use to check a diff for stale README, CHANGELOG, CONTRIBUTING, AGENTS.md, rustdoc, or validation/README.md. Supply the diff and mode. Returns edits, or report-only findings with exact files and sections."
 tools: Read, Write, Edit, Bash, Grep, Glob
 model: inherit
 ---

@@ -125,19 +125,19 @@ to `execute_update()`, and all other statements, also its metadata queries, to
 `execute()` (`crates/dbt-adapter/src/engine/adapter_engine.rs` in
 `dbt-labs/dbt-fusion`).
 
-The driver uses three crates of `ClickHouse/clickhouse-rs`: `clickhouse` (the
-HTTP transport, server errors, settings, query parameters, inserts),
-`clickhouse-types` (the type-name parser of `get_table_schema()`), and
-`clickhouse-ext-arrow` (the `ArrowStream` cursor of `Statement::execute()`). A
-defect in one of these crates has the tier of the driver path that reaches it
-(section 7). For example, a defect in the `ArrowStream` cursor is Core, because
+The driver uses `clickhouse` for HTTP transport, server errors, settings,
+query parameters and inserts, and `clickhouse-types` to parse type names in
+`get_table_schema()`. `Statement::execute()` decodes `ArrowStream`
+results with `arrow-ipc`. A defect in one of these crates has the tier of the
+driver path that reaches it (section 7). For example, an Arrow result reader
+defect is Core, because
 every `Statement::execute()` reads through it, and a `clickhouse-types` parser
 defect for `Map` is Common, because only `get_table_schema()` parses type
 names.
 
 | Tier      | Public paths |
 | --------- | ------------ |
-| Core      | loading the driver through the C API (`AdbcDriverInit()`, `AdbcClickhouseInit()`) and `ClickhouseDriver::init()`; `Database` options `uri` (`http`, `https`, `clickhouse` schemes, `?database=`), `username`, `password`; `Database::new_connection()` (one session ID for each connection); `Statement::set_sql_query()` with `execute()` for queries, and with `execute()` or `execute_update()` for DDL and DML; reading the `ArrowStream` result (`src/reader.rs`, `clickhouse-ext-arrow`), also an empty result; the HTTP transport, TLS (`native-tls`, `rustls-tls*`; ClickHouse Cloud needs it), and the compression of the `clickhouse` crate; server errors before and during the result stream, and their ADBC status and message; the result data of `(U)Int8`–`(U)Int64`, `Float32`, `Float64`, `Bool`, `String`, `FixedString`, `Date`, `Date32`, `DateTime`, `DateTime64`, `Decimal*`, `UUID`, `Nullable(T)`, `Array(T)`, and `LowCardinality(String)`; the build of the crate (it has no default features), and of the driver library with `ffi` and a TLS feature (as the prebuilt binaries use it), with the MSRV, on Linux |
+| Core      | loading the driver through the C API (`AdbcDriverInit()`, `AdbcClickhouseInit()`) and `ClickhouseDriver::init()`; `Database` options `uri` (`http`, `https`, `clickhouse` schemes, `?database=`), `username`, `password`; `Database::new_connection()` (one session ID for each connection); `Statement::set_sql_query()` with `execute()` for queries, and with `execute()` or `execute_update()` for DDL and DML; reading the `ArrowStream` result (`src/reader.rs`, `arrow-ipc`), also an empty result; the HTTP transport, TLS (`native-tls`, `rustls-tls*`; ClickHouse Cloud needs it), and the compression of the `clickhouse` crate; server errors before and during the result stream, and their ADBC status and message; the result data of `(U)Int8`–`(U)Int64`, `Float32`, `Float64`, `Bool`, `String`, `FixedString`, `Date`, `Date32`, `DateTime`, `DateTime64`, `Decimal*`, `UUID`, `Nullable(T)`, `Array(T)`, and `LowCardinality(String)`; the build of the crate (it has no default features), and of the driver library with `ffi` and a TLS feature (as the prebuilt binaries use it), with the MSRV, on Linux |
 | Common    | bulk ingest (`OptionStatement::TargetTable`, `TargetDbSchema`, `IngestMode::Append`, with `bind()` or `bind_stream()` and `execute_update()`) and streaming inserts (`INSERT INTO … FORMAT ArrowStream` with `bind_stream()`); `Cursor.executemany()`; query parameters (`bind()` or `bind_stream()` with one row, also for a query that is not an insert; `bind_scalar()` for `Boolean`, integers, floats, strings, binary strings, `Timestamp`, `Date32`, decimals); `Connection::get_table_schema()` (`DESCRIBE TABLE`, the type mapping of `src/schema.rs`, `clickhouse-types`); the `clickhouse.setting.<name>` options at each level; the options `clickhouse.client.product_info`, `session_id`, `query_id`, `output_string_as_string`, `OptionConnection::CurrentSchema`, and the option getters; the result data of `Map`, `Tuple`, `Enum8`, `Enum16`, `IPv4`, `IPv6`, `(U)Int128`, `(U)Int256`, and the other `LowCardinality` and nested wrappers; a Rust caller with its own Tokio runtime (`ClickhouseDriver::init_with()`, or `init()` in a multi-thread runtime); the builds with the other TLS features; the build on macOS and Windows, which CI does not test |
 | Narrow    | rare types (`Variant`, `Dynamic`, `JSON`, `Time`, `Time64`, `Interval`, `BFloat16`, `AggregateFunction`, `Nested`, `Nothing`, the geo types); unusual type names (escaped `Enum` labels, deep nesting); the parameter types with a special mapping (`Date64`, `Time32`, `Time64`, `Duration`, the `arrow.uuid` extension type); `get_table_types()`, `get_statistic_names()`; input that a correct server does not send; caller input that the ADBC API does not allow, but that the driver does not reject; another platform, compiler, or dependency version that CI does not test |
 | Satellite | `tests/`, the examples in `README.md` and in the crate docs, `CHANGELOG.md`, `agents.md`, the agent skills in `.claude/`; a defect only in the packaging of the prebuilt driver binaries that other projects maintain (the ADBC Driver Foundry, `dbc`, the binaries that dbt-fusion downloads), for example their build flags. A defect in the driver code of such a binary has the tier of its driver path |
@@ -254,12 +254,12 @@ For the impact Performance, give the measurements before and after, and the
 limit that the workload hits. When the confidence is `LOW`, say what is
 missing. When the defect is in a crate of clickhouse-rs, name the crate and the
 driver path (for example
-`Core (clickhouse-ext-arrow ArrowStream cursor, Statement::execute())`).
+`Core (clickhouse HTTP result stream, Statement::execute())`).
 
 ## 7. Defects in the crates of clickhouse-rs
 
-The fix of a defect in `clickhouse`, `clickhouse-types`, or
-`clickhouse-ext-arrow` goes into `ClickHouse/clickhouse-rs`. After a release of
+The fix of a defect in `clickhouse` or `clickhouse-types` goes into
+`ClickHouse/clickhouse-rs`. After a release of
 that crate:
 
 - A Rust application gets the fix with `cargo update` when the fixed version

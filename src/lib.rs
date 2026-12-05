@@ -101,8 +101,7 @@ use adbc_core::options::{InfoCode, ObjectDepth, OptionConnection, OptionDatabase
 use adbc_core::{Connection, Database, Driver, Optionable, schemas};
 use arrow_array::{RecordBatchIterator, RecordBatchReader, record_batch};
 use arrow_schema::Schema;
-use clickhouse::Client;
-use rand::distr::{Alphanumeric, SampleString};
+use clickhouse::{Client, Compression};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -187,7 +186,7 @@ impl ClickhouseDriver {
             && handle.runtime_flavor() == RuntimeFlavor::MultiThread
         {
             return Self {
-                tokio: Some(TokioContext::Handle(handle)),
+                tokio: Some(TokioContext::new(TokioRuntime::Handle(handle))),
                 product_info: ProductInfo::default(),
             };
         }
@@ -202,7 +201,7 @@ impl ClickhouseDriver {
     /// **may** be passed here as [`Runtime::block_on()`] _can_ drive it forward.
     pub fn init_with(rt: Arc<Runtime>) -> Self {
         Self {
-            tokio: Some(TokioContext::Runtime(rt)),
+            tokio: Some(TokioContext::new(TokioRuntime::Runtime(rt))),
             product_info: ProductInfo::default(),
         }
     }
@@ -373,6 +372,7 @@ impl Database for ClickhouseDatabase {
             .tokio
             .clone()
             .map_or_else(TokioContext::new_current_thread, Ok)?;
+        tokio.check_process()?;
 
         // In case `Client::default()` calls anything internally.
         let tokio_guard = tokio.enter();
@@ -381,6 +381,7 @@ impl Database for ClickhouseDatabase {
         // if it tries to hop runtimes in the current-thread case.
         // TODO: configure the HTTP client to pool only a single connection (necessary?)
         let mut client = Client::default()
+            .with_compression(Compression::None)
             // Default `product_info` that should always be included
             // Note: we don't apply `self.product_info` at this level in case it's set
             // to a different value at a lower level; `AugmentedClient` covers that.
@@ -407,7 +408,11 @@ impl Database for ClickhouseDatabase {
 
         drop(tokio_guard);
 
-        let mut connection = ClickhouseConnection { client, tokio };
+        let mut connection = ClickhouseConnection {
+            client,
+            tokio,
+            slot: reader::ResultSlot::default(),
+        };
 
         for (key, value) in opts {
             connection.set_option(key, value)?;
@@ -641,6 +646,17 @@ impl ClickhouseDatabase {
 /// Sessions persist for the [default session timeout], which is 60 seconds of inactivity.
 /// Server-side state is not guaranteed past this timeout.
 ///
+/// # Unread Results
+/// A request on this connection waits for the previous unread result to finish buffering.
+/// A slow result delays that request. If more than 1 GiB is unread, read or drop the result
+/// before retrying.
+///
+/// Dropping a reader while a Tokio context is entered leaves the server query running until
+/// the next request on this connection or until the server times out.
+///
+/// After `fork`, create a new driver in the child. An inherited socket remains open while the
+/// child retains it and can keep the parent's session locked until the child exits.
+///
 /// # Tokio Runtime
 /// This connection inherits the Tokio runtime of the parent [`ClickhouseDriver`].
 ///
@@ -658,6 +674,7 @@ impl ClickhouseDatabase {
 pub struct ClickhouseConnection {
     client: AugmentedClient,
     tokio: TokioContext,
+    slot: reader::ResultSlot,
 }
 
 impl Connection for ClickhouseConnection {
@@ -667,6 +684,7 @@ impl Connection for ClickhouseConnection {
         Ok(ClickhouseStatement::new(
             self.client.clone(),
             self.tokio.clone(),
+            self.slot.clone(),
         ))
     }
 
@@ -699,6 +717,7 @@ impl Connection for ClickhouseConnection {
         db_schema: Option<&str>,
         table_name: &str,
     ) -> adbc_core::error::Result<Schema> {
+        let _request = self.slot.prepare(&self.tokio)?;
         self.tokio
             .block_on(schema::of_table(&self.client, db_schema, table_name))
     }
@@ -918,15 +937,15 @@ impl ClickhouseConnection {
 #[derive(Clone)]
 struct AugmentedClient {
     /// `Client` without `product_info``
-    original_client: Arc<Client>,
+    original_client: Arc<ProcessOwned<Client>>,
     // `Client` implements `Clone`, but it's a deep copy
-    modified_client: Option<Arc<Client>>,
+    modified_client: Option<Arc<ProcessOwned<Client>>>,
 }
 
 impl AugmentedClient {
     fn new(client: Client) -> Self {
         Self {
-            original_client: Arc::new(client),
+            original_client: Arc::new(ProcessOwned::new(client)),
             modified_client: None,
         }
     }
@@ -935,26 +954,30 @@ impl AugmentedClient {
         // If we just kept calling `.with_product_info()` on the same client,
         // it would keep adding to the product info instead of resetting it.
         self.modified_client = (!product_info.is_empty()).then(|| {
-            product_info
-                .apply(Client::clone(&self.original_client))
-                .into()
+            Arc::new(ProcessOwned::new(
+                product_info.apply(Client::clone(&self.original_client)),
+            ))
         });
     }
 
     fn set_setting(&mut self, key: &str, value: String) {
         if let Some(modified_client) = &mut self.modified_client {
-            Arc::make_mut(modified_client).set_setting(key, &value);
+            Arc::make_mut(modified_client)
+                .get_mut()
+                .set_setting(key, &value);
         }
 
-        Arc::make_mut(&mut self.original_client).set_setting(key, value);
+        Arc::make_mut(&mut self.original_client)
+            .get_mut()
+            .set_setting(key, value);
     }
 
     /// An empty `database` clears the default: `Client` cannot unset it,
     /// but the server ignores an empty `database` parameter.
     fn set_database(&mut self, database: &str) {
         // `Client::with_database()` takes `self` by value
-        fn apply(client: &mut Arc<Client>, database: &str) {
-            let client = Arc::make_mut(client);
+        fn apply(client: &mut Arc<ProcessOwned<Client>>, database: &str) {
+            let client = Arc::make_mut(client).get_mut();
             *client = Client::clone(client).with_database(database);
         }
 
@@ -985,12 +1008,18 @@ impl Deref for AugmentedClient {
 }
 
 #[derive(Clone)]
-enum TokioContext {
+struct TokioContext(Arc<ProcessOwned<TokioRuntime>>);
+
+enum TokioRuntime {
     Runtime(Arc<Runtime>),
     Handle(Handle),
 }
 
 impl TokioContext {
+    fn new(runtime: TokioRuntime) -> Self {
+        Self(Arc::new(ProcessOwned::new(runtime)))
+    }
+
     fn new_current_thread() -> Result<Self> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1002,32 +1031,82 @@ impl TokioContext {
                 )
             })?;
 
-        Ok(Self::Runtime(Arc::new(rt)))
+        Ok(Self::new(TokioRuntime::Runtime(Arc::new(rt))))
+    }
+
+    fn check_process(&self) -> Result<()> {
+        if self.0.is_current_process() {
+            return Ok(());
+        }
+        Err(Error::with_message_and_status(
+            "ClickHouse connection belongs to another process; create a new driver after fork",
+            Status::InvalidState,
+        ))
     }
 
     fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
-        match self {
-            Self::Runtime(rt) => rt.enter(),
-            Self::Handle(hnd) => hnd.enter(),
+        match &**self.0 {
+            TokioRuntime::Runtime(rt) => rt.enter(),
+            TokioRuntime::Handle(hnd) => hnd.enter(),
         }
     }
 
     fn block_on<F: Future>(&self, f: F) -> F::Output {
-        match self {
-            Self::Runtime(rt) => rt.block_on(f),
-            Self::Handle(hnd) => hnd.block_on(f),
+        match &**self.0 {
+            TokioRuntime::Runtime(rt) => rt.block_on(f),
+            TokioRuntime::Handle(hnd) => hnd.block_on(f),
         }
     }
 }
 
 pub(crate) fn random_id(namespace: &str) -> String {
+    use rand::distr::{Alphanumeric, SampleString};
+    use rand::rand_core::UnwrapErr;
+    use rand::rngs::SysRng;
+
     let mut out = format!("{namespace}_");
-
-    // Controversial opinion: magic constants are fine if they only appear in one obvious context.
-    // Extracting the length to a constant would only add indirection and obscure the intent.
-    Alphanumeric.append_string(&mut rand::rng(), &mut out, 16);
-
+    Alphanumeric.append_string(&mut UnwrapErr(SysRng), &mut out, 16);
     out
+}
+
+#[derive(Clone)]
+struct ProcessOwned<T> {
+    pid: u32,
+    value: Option<T>,
+}
+
+impl<T> ProcessOwned<T> {
+    fn new(value: T) -> Self {
+        Self {
+            pid: std::process::id(),
+            value: Some(value),
+        }
+    }
+
+    fn is_current_process(&self) -> bool {
+        self.pid == std::process::id()
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        self.value.as_mut().unwrap()
+    }
+}
+
+impl<T> Deref for ProcessOwned<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.value.as_ref().unwrap()
+    }
+}
+
+impl<T> Drop for ProcessOwned<T> {
+    fn drop(&mut self) {
+        if !self.is_current_process() {
+            // Inherited network and runtime state may hold locks from vanished threads.
+            std::mem::forget(self.value.take());
+        }
+    }
 }
 
 fn rewrite_url(url: Url) -> Result<Url> {

@@ -41,6 +41,7 @@ A primer for AI agents working on this repository. Read this before doing substa
   - Integration only: `cargo test --test it`
   - Single test: `cargo test --test it <name>`
 - Optional env flags for the integration suite: `ADBC_CLICKHOUSE_TEST_MULTI_THREAD=1`, `ADBC_CLICKHOUSE_TEST_LOAD_DYNAMIC=1` (with `--features ffi`).
+- Set `ADBC_CLICKHOUSE_TEST_URL` to run tests that use `test_database()` against another server.
 
 ## How the driver paths fit together
 
@@ -52,9 +53,12 @@ A primer for AI agents working on this repository. Read this before doing substa
 
 ## Underlying-library behaviors that matter
 
-- **`clickhouse-rs` error filtering:** `src/response.rs` translates HTTP non-200 status codes and the `X-ClickHouse-Exception-Code` header into `Error::BadResponse` *before* returning a `BytesCursor`. By the time a cursor exists, the response is a successful HTTP 200. An empty body from the cursor means "successful request, no payload" — exactly what ClickHouse returns for DDL/DML under `FORMAT ArrowStream`.
-- **`BytesCursor::next()` is fused at EOF.** Once it returns `Ok(None)`, future calls keep returning `Ok(None)` (`src/cursors/raw.rs` comment: *"provide proper fused behavior of the cursor"*). No need for a separate "done" guard in this driver.
-- **`arrow-ipc::StreamDecoder::finish()` only inspects state, doesn't mutate it.** Safe to call multiple times. It also catches every partial-data / truncated-stream scenario with `IpcError("Unexpected End of Stream")`, so this driver doesn't need to re-validate that.
+- **`clickhouse-rs` error filtering:** `src/response.rs` collects HTTP error bodies before the first cursor poll returns `Error::BadResponse`. An empty successful body is what ClickHouse returns for DDL/DML under `FORMAT ArrowStream`.
+- **Arrow IPC supports `none` and `lz4_frame`.** Zstd is unsupported. With that feature, the Apple linker using macOS SDK 27.2 can produce a release FFI dylib with a misaligned Mach-O string table that dyld rejects.
+- **`arrow-ipc::StreamDecoder::finish()` accepts EOF between complete messages.** `ResultBody` also requires an Arrow end marker after a schema so a close-delimited response cut at a message boundary returns an error.
+- **ClickHouse allows one running request per HTTP session.** The next request waits for the unread result to finish buffering. A slow result can block it. If a reader closed an unread response, the driver retries probes for session release. The two-second retry window is checked between probes.
+- **Dropping a reader while a Tokio context is entered** leaves the server query running until the next request on the connection or the server timeout.
+- **Tokio and Hyper handles belong to their creating process.** The driver rejects inherited requests after fork and skips destructors for inherited handles. Create a new driver in the child. An inherited socket can keep the parent's session locked until the child exits.
 - **`SchemaRef = Arc<Schema>`.** Existing codebase convention is `Schema::new(...).into()` / `Schema::empty().into()`, *not* `Arc::new(Schema::...)`. The `Arc::new` form is only used here for `Runtime` and `Client`.
 
 - **`adbc_ffi` buffers Database/Connection options before `Init`.** `driver_exporter.rs` `database_set_option_impl` / `connection_set_option_impl` store pre-init options in a map and return `OK` for any key (read-back comes from that map too); the driver only sees them when `Init` replays them through `set_option`, so pre-init validation errors surface at `AdbcDatabaseInit` / `AdbcConnectionInit`. Rust-API tests (`test_database()`) only exercise the post-init path.
@@ -67,7 +71,7 @@ A primer for AI agents working on this repository. Read this before doing substa
 ## Coding norms observed in this repo
 
 - **Default to no comments.** Add one only when the WHY is non-obvious (an upstream quirk, a surprising behavior, an issue link). Don't restate what the code does.
-- **Don't add defensive code for invariants the underlying library already provides.** Example: no `done: bool` flag was needed for iterator idempotency at EOF because both `BytesCursor` and `StreamDecoder::finish()` are already idempotent.
+- **Don't add defensive code for invariants the underlying library already provides.**
 - **Trust framework guarantees.** No validation at internal boundaries; only at system boundaries (user input, external APIs).
 - **Minimal scope.** Don't refactor adjacent code, add helpers, or design for hypothetical futures while fixing a bug.
 - **Tests:** use the shared `test_database()` helper in `tests/it/main.rs` for the driver/db boilerplate. Follow the existing per-test layout (statement → set_sql_query → execute / execute_update → assertions).

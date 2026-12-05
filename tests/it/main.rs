@@ -12,10 +12,17 @@ use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use std::sync::Arc;
 
 mod bulk_ingest;
+mod compression;
 mod database;
+mod errors;
 mod get_table_schema;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod keepalive;
+mod overlapping;
 mod params;
+mod session_recovery;
 mod settings;
+mod truncation;
 
 // NOTE: tests run with the `current-thread` runtime by default.
 // Set `ADBC_CLICKHOUSE_TEST_MULTI_THREAD=1` to test with the `multi-thread` runtime.
@@ -691,11 +698,15 @@ pub(crate) fn test_database() -> TestDatabase {
     let mut driver = test_driver();
     driver
         .new_database_with_opts([
-            (OptionDatabase::Uri, "http://localhost:8123/".into()),
+            (OptionDatabase::Uri, test_url().into()),
             (
                 options::PRODUCT_INFO.into(),
                 format!("adbc_clickhouse_test/{}", env!("CARGO_PKG_VERSION")).into(),
             ),
         ])
         .unwrap()
+}
+
+pub(crate) fn test_url() -> String {
+    std::env::var("ADBC_CLICKHOUSE_TEST_URL").unwrap_or_else(|_| "http://localhost:8123/".into())
 }

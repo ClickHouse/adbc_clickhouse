@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 [#65]: https://github.com/ClickHouse/adbc_clickhouse/pull/65
 
+### Fixed
+
+* Read LZ4-compressed Arrow results without overriding server settings, so queries work with readonly users. Report truncated Arrow results as errors. Arrow results support the `lz4_frame` and `none` compression methods. Zstd is not supported.
+* Allow another statement on a connection with an unread result by buffering up to 1 GiB. Release abandoned results when readers are dropped.
+* Generate distinct session and query IDs across forks and reject requests on inherited connections.
+
 ## [0.1.2] - 2026-11-06
 
 ### Fixed

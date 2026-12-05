@@ -1,4 +1,4 @@
-use crate::reader::ArrowStreamReader;
+use crate::reader::{ArrowStreamReader, ResultSlot};
 use adbc_core::constants::{
     ADBC_INGEST_OPTION_MODE, ADBC_INGEST_OPTION_MODE_APPEND, ADBC_INGEST_OPTION_MODE_CREATE,
     ADBC_INGEST_OPTION_MODE_CREATE_APPEND, ADBC_INGEST_OPTION_MODE_REPLACE,
@@ -18,14 +18,13 @@ use arrow_array::types::{
 };
 use arrow_array::{Array, RecordBatch, RecordBatchIterator, RecordBatchReader};
 use arrow_schema::{ArrowError, DataType, Field, Schema, TimeUnit};
-use clickhouse::Client;
 use clickhouse::query::Query;
+use clickhouse::{Client, Compression};
 
 use crate::options::OptionValueExt;
 use crate::writer::ArrowStreamWriter;
 use crate::{AugmentedClient, Result, TokioContext, options, random_id};
 use clickhouse::_priv::sql_escape_identifier;
-use clickhouse_ext_arrow::ArrowQueryExt;
 
 #[cfg(doc)]
 use adbc_core::options::IngestMode;
@@ -39,6 +38,9 @@ use uuid::Uuid;
 /// using [`options::QUERY_ID`].
 ///
 /// [Query parameters] are supported using [`Self::bind()`] to bind a single `RecordBatch`.
+///
+/// Arrow results support uncompressed and `lz4_frame` buffers. Use one of these values for
+/// the server setting `output_format_arrow_compression_method`. Zstd is unsupported.
 ///
 /// # Bulk Ingest
 /// To insert data in bulk:
@@ -55,6 +57,7 @@ use uuid::Uuid;
 pub struct ClickhouseStatement {
     client: AugmentedClient,
     tokio: TokioContext,
+    slot: ResultSlot,
     mode: StatementMode,
     bind: Option<BindType>,
 }
@@ -76,12 +79,13 @@ enum BindType {
 }
 
 impl ClickhouseStatement {
-    pub(crate) fn new(mut client: AugmentedClient, tokio: TokioContext) -> Self {
+    pub(crate) fn new(mut client: AugmentedClient, tokio: TokioContext, slot: ResultSlot) -> Self {
         client.set_setting(options::as_setting::QUERY_ID, random_id("query"));
 
         Self {
             client,
             tokio,
+            slot,
             mode: StatementMode::Unset,
             bind: None,
         }
@@ -191,6 +195,7 @@ impl Statement for ClickhouseStatement {
         Ok(Box::new(fetch_blocking(
             &self.client,
             &self.tokio,
+            &self.slot,
             sql,
             self.bind.take(),
         )?))
@@ -222,7 +227,7 @@ impl Statement for ClickhouseStatement {
             StatementMode::SqlQuery(sql) => {
                 if !is_streaming_insert(sql) {
                     // FIXME: implement proper support for `X-ClickHouse-Summary` header
-                    execute_blocking(&self.client, &self.tokio, sql, self.bind.take())?;
+                    execute_blocking(&self.client, &self.tokio, &self.slot, sql, self.bind.take())?;
                     return Ok(None);
                 }
 
@@ -233,6 +238,7 @@ impl Statement for ClickhouseStatement {
             }
         };
 
+        let _request = self.slot.prepare(&self.tokio)?;
         let stream = match self.bind.take() {
             Some(BindType::Stream(stream)) => stream,
             Some(BindType::Single(batch)) => {
@@ -928,6 +934,8 @@ fn execute_streaming_ingest(
     let _guard = tokio.enter();
 
     let insert = client
+        .clone()
+        .with_compression(Compression::default())
         .insert_formatted_with(ingest.sql)
         // Clients will expect the insert to be fully committed by the time this returns (?)
         .with_setting("wait_end_of_query", "1")
@@ -960,43 +968,42 @@ fn execute_streaming_ingest(
 }
 
 fn fetch_blocking(
-    client: &Client,
+    client: &AugmentedClient,
     tokio: &TokioContext,
+    slot: &ResultSlot,
     sql: &str,
     bind: Option<BindType>,
 ) -> Result<ArrowStreamReader, Error> {
-    // `ArrowQueryExt::fetch_arrow()` spawns a task internally.
-    // This whole function could just be inside a `tokio.block_on()`
-    // but that results in a larger generated future type
-    let _guard = tokio.enter();
-
     // Raw so a literal `?` is not treated as a bind placeholder;
     // parameters are bound server-side via `Query::param()`.
-    let mut query = client.query_raw(sql);
-    query = bind_query(query, bind)?;
+    let query = bind_query(client.query_raw(sql), bind)?;
+    let mut active = slot.prepare(tokio)?;
 
-    let cursor = query.fetch_arrow().map_err(|e| {
-        Error::with_message_and_status(format!("error executing query: {e}"), Status::Internal)
-    })?;
-
-    tokio
-        .block_on(ArrowStreamReader::begin(tokio.clone(), cursor))
-        .map_err(Into::into)
+    let cursor = {
+        let _guard = tokio.enter();
+        query.fetch_bytes("ArrowStream").map_err(|e| {
+            Error::with_message_and_status(format!("error executing query: {e}"), Status::Internal)
+        })?
+    };
+    ArrowStreamReader::begin(tokio, client, &mut active, cursor).map_err(Into::into)
 }
 
 fn execute_blocking(
     client: &Client,
     tokio: &TokioContext,
+    slot: &ResultSlot,
     sql: &str,
     bind: Option<BindType>,
 ) -> Result<Option<i64>, Error> {
+    let query = bind_query(
+        client.query_raw(sql).with_setting("wait_end_of_query", "1"),
+        bind,
+    )?;
+    let _request = slot.prepare(tokio)?;
     // In case any methods we invoke result in a call to Tokio
     // This whole function could just be inside a `tokio.block_on()`
     // but that results in a larger generated future type
     let _guard = tokio.enter();
-
-    let mut query = client.query_raw(sql).with_setting("wait_end_of_query", "1");
-    query = bind_query(query, bind)?;
 
     tokio.block_on(query.execute()).map_err(|e| {
         Error::with_message_and_status(format!("error executing query: {e}"), Status::Internal)

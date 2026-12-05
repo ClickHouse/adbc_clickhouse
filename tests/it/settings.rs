@@ -89,3 +89,48 @@ fn query_with_settings() {
     // A fresh statement on the same connection still sees the connection-level value
     assert_eq!(query_setting(conn.new_statement().unwrap()), "2");
 }
+
+#[test]
+fn readonly_user() {
+    let mut driver = test_driver();
+    let url = crate::test_url();
+    let admin = driver
+        .new_database_with_opts([(OptionDatabase::Uri, url.clone().into())])
+        .unwrap();
+    let mut admin = admin.new_connection().unwrap();
+    let mut statement = admin.new_statement().unwrap();
+    let user = format!("adbc_readonly_{}", rand::random::<u64>());
+    statement
+        .set_sql_query(format!(
+            "CREATE USER {user} IDENTIFIED WITH no_password SETTINGS readonly = 1"
+        ))
+        .unwrap();
+    statement.execute_update().unwrap();
+
+    let readings = (|| -> adbc_core::error::Result<Vec<String>> {
+        let db = driver.new_database_with_opts([
+            (OptionDatabase::Uri, url.into()),
+            (OptionDatabase::Username, user.clone().into()),
+        ])?;
+        let mut conn = db.new_connection()?;
+        (0..2)
+            .map(|_| {
+                let mut statement = conn.new_statement()?;
+                statement.set_sql_query("SELECT toString(getSetting('readonly')) AS v")?;
+                let batch = statement.execute()?.next().transpose()?.ok_or_else(|| {
+                    adbc_core::error::Error::with_message_and_status(
+                        "readonly query returned no batches",
+                        adbc_core::error::Status::InvalidData,
+                    )
+                })?;
+                Ok(batch.column(0).as_string::<i32>().value(0).to_owned())
+            })
+            .collect()
+    })();
+
+    statement
+        .set_sql_query(format!("DROP USER {user}"))
+        .unwrap();
+    statement.execute_update().unwrap();
+    assert_eq!(readings.unwrap(), ["1", "1"]);
+}
