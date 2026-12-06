@@ -342,7 +342,9 @@ Schema {
             name: \"time_datetime64_0\",
             data_type: Timestamp(
                 Second,
-                None,
+                Some(
+                    \"UTC\",
+                ),
             ),
             metadata: {
                 \"CLICKHOUSE:type\": \"DateTime64(0)\",
@@ -352,7 +354,9 @@ Schema {
             name: \"time_datetime64_3\",
             data_type: Timestamp(
                 Millisecond,
-                None,
+                Some(
+                    \"UTC\",
+                ),
             ),
             metadata: {
                 \"CLICKHOUSE:type\": \"DateTime64(3)\",
@@ -362,7 +366,9 @@ Schema {
             name: \"time_datetime64_6\",
             data_type: Timestamp(
                 Microsecond,
-                None,
+                Some(
+                    \"UTC\",
+                ),
             ),
             metadata: {
                 \"CLICKHOUSE:type\": \"DateTime64(6)\",
@@ -372,7 +378,9 @@ Schema {
             name: \"time_datetime64_9\",
             data_type: Timestamp(
                 Nanosecond,
-                None,
+                Some(
+                    \"UTC\",
+                ),
             ),
             metadata: {
                 \"CLICKHOUSE:type\": \"DateTime64(9)\",
@@ -422,7 +430,9 @@ Schema {
             name: \"chrono_datetime64_0\",
             data_type: Timestamp(
                 Second,
-                None,
+                Some(
+                    \"UTC\",
+                ),
             ),
             metadata: {
                 \"CLICKHOUSE:type\": \"DateTime64(0)\",
@@ -432,7 +442,9 @@ Schema {
             name: \"chrono_datetime64_3\",
             data_type: Timestamp(
                 Millisecond,
-                None,
+                Some(
+                    \"UTC\",
+                ),
             ),
             metadata: {
                 \"CLICKHOUSE:type\": \"DateTime64(3)\",
@@ -442,7 +454,9 @@ Schema {
             name: \"chrono_datetime64_6\",
             data_type: Timestamp(
                 Microsecond,
-                None,
+                Some(
+                    \"UTC\",
+                ),
             ),
             metadata: {
                 \"CLICKHOUSE:type\": \"DateTime64(6)\",
@@ -452,7 +466,9 @@ Schema {
             name: \"chrono_datetime64_9\",
             data_type: Timestamp(
                 Nanosecond,
-                None,
+                Some(
+                    \"UTC\",
+                ),
             ),
             metadata: {
                 \"CLICKHOUSE:type\": \"DateTime64(9)\",
@@ -474,4 +490,68 @@ Schema {
     metadata: {},
 }"
     );
+}
+
+#[test]
+fn test_get_table_schema_datetime64_matches_execute() {
+    let mut driver = crate::test_driver();
+
+    let mut database = driver.new_database().unwrap();
+
+    database
+        .set_option(OptionDatabase::Uri, "http://localhost:8123/".into())
+        .unwrap();
+
+    // The server writes the session time zone, which can differ from the server default
+    database
+        .set_option(
+            OptionDatabase::Other("clickhouse.setting.session_timezone".into()),
+            "Europe/Berlin".into(),
+        )
+        .unwrap();
+
+    let mut conn = database.new_connection().unwrap();
+
+    let mut create_table = conn.new_statement().unwrap();
+    create_table
+        .set_sql_query(
+            "
+            CREATE OR REPLACE TEMPORARY TABLE test_get_table_schema_datetime64
+            (
+                dt64_0         DateTime64(0),
+                dt64_3         DateTime64(3),
+                dt64_6         DateTime64(6),
+                dt64_9         DateTime64(9),
+                dt64_3_tz      DateTime64(3, 'Asia/Tokyo'),
+                nullable_dt64  Nullable(DateTime64(3)),
+                array_dt64     Array(DateTime64(3)),
+                map_dt64       Map(String, DateTime64(3))
+            ) ENGINE MergeTree ORDER BY ();
+        ",
+        )
+        .unwrap();
+
+    create_table.execute_update().unwrap();
+
+    let table_schema = conn
+        .get_table_schema(None, None, "test_get_table_schema_datetime64")
+        .unwrap();
+
+    let mut select = conn.new_statement().unwrap();
+    select
+        .set_sql_query("SELECT * FROM test_get_table_schema_datetime64")
+        .unwrap();
+
+    let result_schema = select.execute().unwrap().schema();
+
+    assert_eq!(table_schema.fields().len(), result_schema.fields().len());
+
+    for (table_field, result_field) in table_schema.fields().iter().zip(result_schema.fields()) {
+        assert_eq!(
+            table_field.data_type(),
+            result_field.data_type(),
+            "column {:?}",
+            table_field.name()
+        );
+    }
 }
