@@ -475,3 +475,68 @@ Schema {
 }"
     );
 }
+
+#[test]
+fn test_get_table_schema_simple_aggregate_function_matches_execute() {
+    let mut driver = crate::test_driver();
+
+    let mut database = driver.new_database().unwrap();
+
+    database
+        .set_option(OptionDatabase::Uri, "http://localhost:8123/".into())
+        .unwrap();
+
+    let mut conn = database.new_connection().unwrap();
+
+    let mut create_table = conn.new_statement().unwrap();
+    create_table
+        .set_sql_query(
+            "
+            CREATE OR REPLACE TEMPORARY TABLE test_get_table_schema_simple_aggregate_function
+            (
+                id           UInt8,
+                sum_u64      SimpleAggregateFunction(sum, UInt64),
+                max_f64      SimpleAggregateFunction(max, Float64),
+                any_nullable SimpleAggregateFunction(anyLast, Nullable(String)),
+                any_low_card SimpleAggregateFunction(anyLast, LowCardinality(String)),
+                group_array  SimpleAggregateFunction(groupArrayArray, Array(UInt32)),
+                max_dt64     SimpleAggregateFunction(max, DateTime64(3, 'UTC'))
+            ) ENGINE MergeTree ORDER BY id;
+        ",
+        )
+        .unwrap();
+
+    create_table.execute_update().unwrap();
+
+    let table_schema = conn
+        .get_table_schema(
+            None,
+            None,
+            "test_get_table_schema_simple_aggregate_function",
+        )
+        .unwrap();
+
+    let mut select = conn.new_statement().unwrap();
+    select
+        .set_sql_query("SELECT * FROM test_get_table_schema_simple_aggregate_function")
+        .unwrap();
+
+    let result_schema = select.execute().unwrap().schema();
+
+    assert_eq!(table_schema.fields().len(), result_schema.fields().len());
+
+    for (table_field, result_field) in table_schema.fields().iter().zip(result_schema.fields()) {
+        assert_eq!(
+            table_field.data_type(),
+            result_field.data_type(),
+            "column {:?}",
+            table_field.name()
+        );
+        assert_eq!(
+            table_field.is_nullable(),
+            result_field.is_nullable(),
+            "column {:?}",
+            table_field.name()
+        );
+    }
+}

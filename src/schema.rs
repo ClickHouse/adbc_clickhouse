@@ -275,6 +275,10 @@ fn ch_type_to_arrow(
         },
         // https://github.com/ClickHouse/ClickHouse/blob/3196ab525aa6f1fef8d367db7610b765f7737f01/src/Processors/Formats/Impl/CHColumnToArrowColumn.cpp#L1012-L1027
         DataTypeNode::Map([key_ty, val_ty]) => arrow_map(settings, key_ty, val_ty),
+        // The server writes the inner type
+        DataTypeNode::SimpleAggregateFunction(_, inner) => {
+            ch_type_to_arrow(settings, inner, nullable)
+        }
         // Not supported
         // DataTypeNode::AggregateFunction(_, _) => {}
         // DataTypeNode::Variant(_) => {}
