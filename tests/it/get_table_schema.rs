@@ -475,3 +475,55 @@ Schema {
 }"
     );
 }
+
+#[test]
+fn test_get_table_schema_unnamed_tuple_matches_execute() {
+    let mut driver = crate::test_driver();
+
+    let mut database = driver.new_database().unwrap();
+
+    database
+        .set_option(OptionDatabase::Uri, "http://localhost:8123/".into())
+        .unwrap();
+
+    let mut conn = database.new_connection().unwrap();
+
+    let mut create_table = conn.new_statement().unwrap();
+    create_table
+        .set_sql_query(
+            "
+            CREATE OR REPLACE TEMPORARY TABLE test_get_table_schema_unnamed_tuple
+            (
+                tuple        Tuple(UInt8, String),
+                nested       Tuple(UInt8, Tuple(String, Array(UInt8))),
+                array_tuple  Array(Tuple(UInt8, String)),
+                map_tuple    Map(String, Tuple(UInt8, String))
+            ) ENGINE MergeTree ORDER BY ();
+        ",
+        )
+        .unwrap();
+
+    create_table.execute_update().unwrap();
+
+    let table_schema = conn
+        .get_table_schema(None, None, "test_get_table_schema_unnamed_tuple")
+        .unwrap();
+
+    let mut select = conn.new_statement().unwrap();
+    select
+        .set_sql_query("SELECT * FROM test_get_table_schema_unnamed_tuple")
+        .unwrap();
+
+    let result_schema = select.execute().unwrap().schema();
+
+    for (table_field, result_field) in table_schema.fields().iter().zip(result_schema.fields()) {
+        assert_eq!(
+            table_field.data_type(),
+            result_field.data_type(),
+            "column {:?}",
+            table_field.name()
+        );
+    }
+
+    assert_eq!(table_schema.fields().len(), result_schema.fields().len());
+}

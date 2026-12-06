@@ -372,6 +372,7 @@ fn arrow_map(
 // https://github.com/ClickHouse/ClickHouse/blob/3196ab525aa6f1fef8d367db7610b765f7737f01/src/Processors/Formats/Impl/CHColumnToArrowColumn.cpp#L985-L999
 fn tuple_to_struct(settings: &Settings, types: &[DataTypeNode]) -> Result<DataType> {
     // FIXME: `clickhouse-types` doesn't support tuples with named fields
+    // The server names the elements of an unnamed tuple "1", "2", ...
     let fields = types
         .iter()
         .enumerate()
@@ -385,7 +386,7 @@ fn tuple_to_struct(settings: &Settings, types: &[DataTypeNode]) -> Result<DataTy
                 ..e
             })?;
 
-            Ok(Field::new(i.to_string(), arrow_ty, nullable))
+            Ok(Field::new((i + 1).to_string(), arrow_ty, nullable))
         })
         .collect::<Result<Fields>>()?;
 
