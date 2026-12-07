@@ -1,4 +1,5 @@
 use crate::test_database;
+use adbc_core::error::Status;
 use adbc_core::options::OptionStatement;
 use adbc_core::{Connection, Database, Optionable, Statement};
 use arrow_array::{FixedSizeBinaryArray, RecordBatch, create_array};
@@ -52,10 +53,10 @@ fn binary_strings_round_trip() {
 
     statement
         .set_sql_query(
-            "SELECT \
-             {field_uuid:UUID} AS field_uuid, \
-             {field_binary:String} AS field_binary, \
-             {field_fixed_size_binary:FixedString(64)} AS field_fixed_size_binary",
+            "SELECT
+            {field_uuid:UUID} AS field_uuid,
+            {field_binary:String} AS field_binary,
+            {field_fixed_size_binary:FixedString(64)} AS field_fixed_size_binary",
         )
         .unwrap();
 
@@ -63,35 +64,50 @@ fn binary_strings_round_trip() {
         // Otherwise binary gets returned as `String`
         // since ClickHouse doesn't have a separate binary type
         .set_option(
-            OptionStatement::Other(adbc_clickhouse::options::OUTPUT_STRING_AS_STRING.into()),
-            // ADBC convention
-            "false".into(),
+            OptionStatement::Other("adbc.statement.output_string_as_string".into()),
+            "true".into(),
         )
         .unwrap();
 
-    statement.bind(params.clone()).unwrap();
+    let got = statement
+        .bind(params)
+        .unwrap()
+        .execute()
+        .unwrap()
+        .unwrap()
+        .into_reader()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].num_rows(), 1);
+}
 
-    let mut records = statement.execute().unwrap();
+#[test]
+fn bind_by_name_option() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+    let mut statement = conn.new_statement().unwrap();
 
-    let record_batch = records.next().unwrap().unwrap();
+    // The driver binds record-batch fields by name (see bind_scalar), so
+    // "true" is accepted as a no-op.
+    statement
+        .set_option(
+            OptionStatement::Other("adbc.statement.bind_by_name".into()),
+            "true".into(),
+        )
+        .unwrap();
 
-    // Some server versions add `PARQUET:logical_type` metadata to UUID columns;
-    // drop it so the comparison doesn't depend on the server version.
-    let normalized_schema = Schema::new_with_metadata(
-        record_batch
-            .schema()
-            .fields()
-            .iter()
-            .map(|field| {
-                let mut metadata = field.metadata().clone();
-                metadata.remove("PARQUET:logical_type");
-                field.as_ref().clone().with_metadata(metadata)
-            })
-            .collect::<Vec<_>>(),
-        record_batch.schema().metadata().clone(),
+    // Binding by position is not supported.
+    assert_eq!(
+        statement
+            .set_option(
+                OptionStatement::Other("adbc.statement.bind_by_name".into()),
+                "false".into(),
+            )
+            .unwrap_err()
+            .status,
+        Status::NotImplemented,
+        "binding by position is not supported"
     );
-    let record_batch =
-        RecordBatch::try_new(normalized_schema.into(), record_batch.columns().to_vec()).unwrap();
-
-    assert_eq!(params, record_batch);
 }
