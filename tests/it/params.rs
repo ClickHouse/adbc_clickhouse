@@ -53,9 +53,9 @@ fn binary_strings_round_trip() {
 
     statement
         .set_sql_query(
-            "SELECT
-            {field_uuid:UUID} AS field_uuid,
-            {field_binary:String} AS field_binary,
+            "SELECT \
+            {field_uuid:UUID} AS field_uuid, \
+            {field_binary:String} AS field_binary, \
             {field_fixed_size_binary:FixedString(64)} AS field_fixed_size_binary",
         )
         .unwrap();
@@ -64,23 +64,38 @@ fn binary_strings_round_trip() {
         // Otherwise binary gets returned as `String`
         // since ClickHouse doesn't have a separate binary type
         .set_option(
-            OptionStatement::Other("adbc.statement.output_string_as_string".into()),
-            "true".into(),
+            OptionStatement::Other(adbc_clickhouse::options::OUTPUT_STRING_AS_STRING.into()),
+            // ADBC convention
+            "false".into(),
         )
         .unwrap();
 
-    let got = statement
-        .bind(params)
-        .unwrap()
-        .execute()
-        .unwrap()
-        .unwrap()
-        .into_reader()
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].num_rows(), 1);
+    statement.bind(params.clone()).unwrap();
+
+    let mut records = statement.execute().unwrap();
+
+    let record_batch = records.next().unwrap().unwrap();
+
+    // Some server versions add `PARQUET:logical_type` metadata to UUID columns;
+    // drop it so the comparison doesn't depend on the server version.
+    let normalized_schema = Schema::new_with_metadata(
+        record_batch
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| {
+                let mut metadata = field.metadata().clone();
+                metadata.remove("PARQUET:logical_type");
+                field.as_ref().clone().with_metadata(metadata)
+            })
+            .collect::<Vec<_>>(),
+        record_batch.schema().metadata().clone(),
+    );
+
+    let record_batch =
+        RecordBatch::try_new(normalized_schema.into(), record_batch.columns().to_vec()).unwrap();
+
+    assert_eq!(params, record_batch);
 }
 
 #[test]
