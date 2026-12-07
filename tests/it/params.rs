@@ -54,9 +54,9 @@ fn binary_strings_round_trip() {
     statement
         .set_sql_query(
             "SELECT \
-            {field_uuid:UUID} AS field_uuid, \
-            {field_binary:String} AS field_binary, \
-            {field_fixed_size_binary:FixedString(64)} AS field_fixed_size_binary",
+             {field_uuid:UUID} AS field_uuid, \
+             {field_binary:String} AS field_binary, \
+             {field_fixed_size_binary:FixedString(64)} AS field_fixed_size_binary",
         )
         .unwrap();
 
