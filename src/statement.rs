@@ -328,13 +328,13 @@ impl Statement for ClickhouseStatement {
         err_unimplemented!("ClickhouseStatement::get_parameter_schema()")
     }
 
-    /// # Not Implemented
-    /// Currently will return an error with [`Status::NotImplemented`].
+    /// No-op: the ClickHouse HTTP interface has no server-side prepared statements.
     ///
-    /// See the tracking issue for details and subscribe for updates:
-    /// <https://github.com/ClickHouse/adbc_clickhouse/issues/19>
+    /// The SQL query is sent to the server on every execution. This method only exists
+    /// so that clients that always call `prepare()`, such as `Cursor.executemany()`
+    /// in the Python DB-API, can execute statements.
     fn prepare(&mut self) -> adbc_core::error::Result<()> {
-        err_unimplemented!("ClickhouseStatement::prepare()")
+        Ok(())
     }
 
     /// Set the SQL for this [`Statement`].
@@ -399,7 +399,7 @@ impl Optionable for ClickhouseStatement {
     /// * [`OptionStatement::Other`]: ClickHouse-specific options listed in the
     ///   [`options`][crate::options] module. See that module for details.
     ///   Any custom option string not explicitly supported will return
-    ///   an error with [`Status::InvalidArguments`].
+    ///   an error with [`Status::NotImplemented`].
     ///
     /// # Unsupported [`OptionStatement`] Options
     ///
@@ -475,15 +475,24 @@ impl Optionable for ClickhouseStatement {
     }
 
     fn get_option_bytes(&self, key: Self::Option) -> adbc_core::error::Result<Vec<u8>> {
-        err_unimplemented!("ClickhouseStatement::get_option_bytes({key:?})")
+        self.get_option_string(key).map(String::into_bytes)
     }
 
     fn get_option_int(&self, key: Self::Option) -> adbc_core::error::Result<i64> {
-        err_unimplemented!("ClickhouseStatement::get_option_int({key:?})")
+        // Reading as a string surfaces `NotFound` / `NotImplemented` for keys without a value.
+        self.get_option_string(key.clone())?;
+        Err(Error::with_message_and_status(
+            format!("option {:?} is not an integer", key.as_ref()),
+            Status::InvalidArguments,
+        ))
     }
 
     fn get_option_double(&self, key: Self::Option) -> adbc_core::error::Result<f64> {
-        err_unimplemented!("ClickhouseStatement::get_option_double({key:?})")
+        self.get_option_string(key.clone())?;
+        Err(Error::with_message_and_status(
+            format!("option {:?} is not a double", key.as_ref()),
+            Status::InvalidArguments,
+        ))
     }
 }
 
@@ -516,6 +525,12 @@ impl ClickhouseStatement {
         }
 
         match key {
+            options::SETTING_PREFIX => {
+                return Err(Error::with_message_and_status(
+                    "setting name cannot be empty",
+                    Status::InvalidArguments,
+                ));
+            }
             options::PRODUCT_INFO => {
                 self.client.set_product_info(&value.try_into()?);
             }
@@ -536,7 +551,7 @@ impl ClickhouseStatement {
             other => {
                 return Err(Error::with_message_and_status(
                     format!("unexpected statement option {other:?}"),
-                    Status::InvalidArguments,
+                    Status::NotImplemented,
                 ));
             }
         }
@@ -560,8 +575,8 @@ impl ClickhouseStatement {
                 .unwrap_or("")
                 .into()),
             other => Err(Error::with_message_and_status(
-                format!("unimplemented connection option: {other:?}"),
-                Status::NotImplemented,
+                format!("unknown statement option {other:?}"),
+                Status::NotFound,
             )),
         }
     }

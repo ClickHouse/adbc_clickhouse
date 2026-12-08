@@ -1,5 +1,6 @@
 use adbc_clickhouse::options;
-use adbc_core::options::{OptionDatabase, OptionStatement};
+use adbc_core::error::Status;
+use adbc_core::options::{OptionConnection, OptionDatabase, OptionStatement};
 use adbc_core::{Connection, Database, Driver, Optionable, Statement};
 use arrow_array::cast::AsArray;
 use arrow_array::types::Int32Type;
@@ -326,6 +327,123 @@ fn execute_handles_no_result_set_statements() {
     .unwrap();
 
     assert_eq!(joined, expected);
+}
+
+#[test]
+fn prepare_is_a_no_op() {
+    // Regression test for https://github.com/ClickHouse/adbc_clickhouse/issues/19:
+    // the Python DB-API `Cursor.executemany()` calls `prepare()` without handling
+    // `NotImplemented`, so `prepare()` must succeed and leave the statement executable.
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+
+    let mut create_table = conn.new_statement().unwrap();
+    create_table
+        .set_sql_query("CREATE TEMPORARY TABLE issue_19(id Int32) ENGINE = MergeTree ORDER BY id")
+        .unwrap();
+    create_table.execute_update().unwrap();
+
+    let schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
+
+    let mut insert = conn.new_statement().unwrap();
+    insert
+        .set_sql_query("INSERT INTO issue_19(id) FORMAT ArrowStream")
+        .unwrap();
+    insert.prepare().unwrap();
+
+    for ids in [create_array!(Int32, [1, 2]), create_array!(Int32, [3, 4])] {
+        let batch = RecordBatch::try_new(schema.clone(), vec![ids]).unwrap();
+        insert.bind(batch).unwrap();
+        insert.execute_update().unwrap();
+    }
+
+    let mut select = conn.new_statement().unwrap();
+    select
+        .set_sql_query("SELECT id FROM issue_19 ORDER BY id")
+        .unwrap();
+    select.prepare().unwrap();
+    let reader = select.execute().unwrap();
+    let batches = reader.collect::<Result<Vec<_>, _>>().unwrap();
+    let joined = arrow::compute::concat_batches(&schema, &batches).unwrap();
+
+    let expected = RecordBatch::try_new(schema, vec![create_array!(Int32, [1, 2, 3, 4])]).unwrap();
+
+    assert_eq!(joined, expected);
+}
+
+#[test]
+fn connection_option_getters() {
+    let db = test_database();
+    let conn = db.new_connection().unwrap();
+
+    assert_eq!(
+        conn.get_option_string(OptionConnection::AutoCommit)
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        conn.get_option_string(OptionConnection::CurrentCatalog)
+            .unwrap(),
+        ""
+    );
+
+    for option in [OptionConnection::IsolationLevel, OptionConnection::ReadOnly] {
+        let err = conn.get_option_string(option).unwrap_err();
+        assert_eq!(err.status, Status::NotImplemented);
+    }
+
+    assert_eq!(
+        conn.get_option_bytes(OptionConnection::AutoCommit).unwrap(),
+        b"true"
+    );
+    assert_eq!(
+        conn.get_option_int(OptionConnection::AutoCommit)
+            .unwrap_err()
+            .status,
+        Status::InvalidArguments
+    );
+    assert_eq!(
+        conn.get_option_double(OptionConnection::AutoCommit)
+            .unwrap_err()
+            .status,
+        Status::InvalidArguments
+    );
+}
+
+#[test]
+fn unknown_option() {
+    fn check<O: Optionable>(obj: &mut O, key: impl Fn() -> O::Option) {
+        assert_eq!(
+            obj.get_option_string(key()).unwrap_err().status,
+            Status::NotFound
+        );
+        assert_eq!(
+            obj.get_option_bytes(key()).unwrap_err().status,
+            Status::NotFound
+        );
+        assert_eq!(
+            obj.get_option_int(key()).unwrap_err().status,
+            Status::NotFound
+        );
+        assert_eq!(
+            obj.get_option_double(key()).unwrap_err().status,
+            Status::NotFound
+        );
+        assert_eq!(
+            obj.set_option(key(), "x".into()).unwrap_err().status,
+            Status::NotImplemented
+        );
+    }
+
+    for name in ["foo.bar", "clickhouse.client.nope"] {
+        let mut db = test_database();
+        let mut conn = db.new_connection().unwrap();
+        let mut stmt = conn.new_statement().unwrap();
+
+        check(&mut db, || OptionDatabase::from(name));
+        check(&mut conn, || OptionConnection::from(name));
+        check(&mut stmt, || OptionStatement::from(name));
+    }
 }
 
 #[test]
