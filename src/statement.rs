@@ -322,7 +322,13 @@ impl Statement for ClickhouseStatement {
 
         // A trailing `;` must not be in the parentheses,
         // and a trailing line comment must not hide the closing parenthesis.
-        let subquery = sql.trim_end().trim_end_matches(';');
+        let mut subquery = sql.trim_end().trim_end_matches(';').trim_end();
+
+        // A subquery cannot have a `FORMAT` clause. `execute()` sets the format itself.
+        if ends_with_ignore_ascii_case(subquery, "FORMAT ArrowStream") {
+            subquery = &subquery[..subquery.len() - "FORMAT ArrowStream".len()];
+        }
+
         let query = client.query_raw(&format!("DESCRIBE ({subquery}\n)"));
         let query = bind_query(query, params)?;
 

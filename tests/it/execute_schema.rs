@@ -432,3 +432,23 @@ fn query_id() {
         "{queries:?}"
     );
 }
+
+#[test]
+fn explicit_format() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+
+    for sql in [
+        "SELECT 1 AS x FORMAT ArrowStream",
+        "SELECT 1 AS x\nformat arrowstream ;",
+    ] {
+        let mut statement = conn.new_statement().unwrap();
+        statement.set_sql_query(sql).unwrap();
+
+        assert_eq!(
+            assert_matches_execute(&mut statement),
+            Schema::new(vec![Field::new("x", DataType::UInt8, false)]),
+            "{sql:?}"
+        );
+    }
+}
