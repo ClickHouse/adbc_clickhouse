@@ -122,6 +122,56 @@ fn temporary_table() {
 }
 
 #[test]
+fn describe_settings() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+
+    let mut create_table = conn.new_statement().unwrap();
+    create_table
+        .set_sql_query(
+            "CREATE TEMPORARY TABLE execute_schema_describe_settings(\
+             id UInt64, \
+             name Nullable(String)\
+             ) ENGINE = MergeTree ORDER BY id",
+        )
+        .unwrap();
+    create_table.execute_update().unwrap();
+
+    let expected = Schema::new(vec![
+        Field::new("id", DataType::UInt64, false),
+        Field::new("name", DataType::Utf8, true),
+    ]);
+
+    // These settings change the columns or the rows of `DESCRIBE`, or of the Arrow settings query.
+    for name in [
+        "describe_compact_output",
+        "describe_include_subcolumns",
+        "describe_include_virtual_columns",
+        "offset",
+    ] {
+        let option = format!("clickhouse.setting.{name}");
+        conn.set_option(option.as_str().into(), "1".into()).unwrap();
+
+        let mut statement = conn.new_statement().unwrap();
+        statement
+            .set_sql_query("SELECT * FROM execute_schema_describe_settings")
+            .unwrap();
+
+        let schema = statement
+            .execute_schema()
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(schema, expected, "{name}");
+
+        let schema = conn
+            .get_table_schema(None, None, "execute_schema_describe_settings")
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(without_clickhouse_type(&schema), expected, "{name}");
+
+        conn.set_option(option.as_str().into(), "0".into()).unwrap();
+    }
+}
+
+#[test]
 fn does_not_execute_query() {
     let db = test_database();
     let mut conn = db.new_connection().unwrap();

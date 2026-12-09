@@ -22,6 +22,15 @@ struct Column {
     ttl_expression: String,
 }
 
+/// Sets the settings that change the columns or the rows of `DESCRIBE` to the values that
+/// [`Column`] expects.
+fn describe_columns(query: Query) -> Query {
+    query
+        .with_setting("describe_compact_output", "0")
+        .with_setting("describe_include_subcolumns", "0")
+        .with_setting("describe_include_virtual_columns", "0")
+}
+
 #[derive(clickhouse::Row, serde::Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -99,6 +108,8 @@ impl Settings {
 
         client
             .query_raw(&sql)
+            // The query has one row, and `offset` of the statement must not skip it.
+            .with_setting("offset", "0")
             // Not `fetch_one()`: it drops the response before its end. The server can then still
             // run the query when the next query with the same query ID arrives, and that query
             // fails with `QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING`.
@@ -136,7 +147,7 @@ pub async fn of_table(
             .param("table", table)
     };
 
-    let mut columns = query.fetch::<Column>().map_err(|e| {
+    let mut columns = describe_columns(query).fetch::<Column>().map_err(|e| {
         Error::with_message_and_status(
             format!("error beginning fetch of table schema: {e}"),
             Status::Internal,
@@ -194,7 +205,7 @@ pub async fn of_query(client: &Client, query: Query) -> adbc_core::error::Result
     // following code copied from of_table
     // with appropriate modifications
 
-    let mut columns = query.fetch::<Column>().map_err(|e| {
+    let mut columns = describe_columns(query).fetch::<Column>().map_err(|e| {
         Error::with_message_and_status(
             format!("error beginning fetch of subquery schema: {e}"),
             Status::Internal,
