@@ -348,7 +348,7 @@ impl Statement for ClickhouseStatement {
         let query = client.query_raw(&format!("DESCRIBE ({subquery}\n)"));
         let query = bind_query(query, params)?;
 
-        self.tokio.block_on(schema::of_query(&client, query, sql))
+        self.tokio.block_on(schema::of_query(&client, query))
     }
 
     /// # Not Implemented

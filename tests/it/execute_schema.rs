@@ -177,6 +177,15 @@ fn errors() {
         err.message.contains("UNKNOWN_TABLE"),
         "expected UNKNOWN_TABLE, got {err:?}"
     );
+
+    // The error does not contain the SQL query, which can contain credentials.
+    statement
+        .set_sql_query("SELECT 'execute_schema_secret' AS s, NULL AS x")
+        .unwrap();
+
+    let err = statement.execute_schema().unwrap_err();
+    assert!(err.message.contains("\"x\""), "{err:?}");
+    assert!(!err.message.contains("execute_schema_secret"), "{err:?}");
 }
 
 #[test]

@@ -183,11 +183,7 @@ pub async fn of_table(
     Ok(Schema::new(fields))
 }
 
-pub async fn of_query(
-    client: &Client,
-    query: Query,
-    sql: &str,
-) -> adbc_core::error::Result<Schema> {
+pub async fn of_query(client: &Client, query: Query) -> adbc_core::error::Result<Schema> {
     // get arrow schema of result set without executing
     // mirrors of_table()
 
@@ -213,15 +209,13 @@ pub async fn of_query(
 
     while let Some(column) = columns.next().await.map_err(|e| {
         Error::with_message_and_status(
-            format!("error retrieving schema of subquery {sql:?}: {e}"),
+            // Not the SQL query: it can contain credentials, for example in a table function.
+            format!("error retrieving schema of query: {e}"),
             Status::Internal,
         )
     })? {
         let field = column_to_arrow(&column, &settings).map_err(|e| Error {
-            message: format!(
-                "error mapping column {:?} of subquery {sql:?}: {}",
-                column.name, e.message
-            ),
+            message: format!("error mapping column {:?}: {}", column.name, e.message),
             ..e
         })?;
 
