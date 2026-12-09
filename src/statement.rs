@@ -260,6 +260,10 @@ impl Statement for ClickhouseStatement {
     /// The queries that get the schema use the query ID `adbc_clickhouse.describe.<query ID>`,
     /// where `<query ID>` is [`options::QUERY_ID`]. If it is empty, the server generates an ID
     /// for each query.
+    ///
+    /// The Arrow format settings come from the options, not from a `SETTINGS` clause
+    /// in the SQL query. With an Arrow format setting in that clause, the schema can be different
+    /// from the schema of [`Self::execute()`].
     fn execute_schema(&mut self) -> adbc_core::error::Result<Schema> {
         // copying logic from execute
         let sql = match &self.mode {
