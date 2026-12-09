@@ -4,6 +4,7 @@ use adbc_core::error::Status;
 use adbc_core::options::OptionStatement;
 use adbc_core::{Connection, Database, Optionable, Statement};
 use arrow_array::cast::AsArray;
+use arrow_array::types::UInt64Type;
 use arrow_array::{
     RecordBatch, RecordBatchIterator, RecordBatchReader, create_array, record_batch,
 };
@@ -418,6 +419,19 @@ fn uuid() {
             Field::new("map", DataType::Map(entries.into(), false), false),
         ])
     );
+
+    // The setting is new in ClickHouse 26.11.
+    let mut has_setting = conn.new_statement().unwrap();
+    has_setting
+        .set_sql_query(
+            "SELECT count() FROM system.settings \
+             WHERE name = 'output_format_arrow_uuid_as_fixed_byte_array'",
+        )
+        .unwrap();
+    let count = has_setting.execute().unwrap().next().unwrap().unwrap();
+    if count.column(0).as_primitive::<UInt64Type>().value(0) == 0 {
+        return;
+    }
 
     statement
         .set_option(
