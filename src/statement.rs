@@ -74,6 +74,9 @@ struct IngestOptions {
 enum BindType {
     Single(RecordBatch),
     Stream(Box<dyn RecordBatchReader + Send>),
+    /// `execute_schema()` could not read the bound stream. The next execution returns this error,
+    /// and does not execute the query without the parameters.
+    Failed(Error),
 }
 
 impl ClickhouseStatement {
@@ -210,6 +213,7 @@ impl Statement for ClickhouseStatement {
                 let schema = match &self.bind {
                     Some(BindType::Stream(stream)) => stream.schema(),
                     Some(BindType::Single(batch)) => batch.schema(),
+                    Some(BindType::Failed(e)) => return Err(e.clone()),
                     None => {
                         return Err(Error::with_message_and_status(
                             "bulk ingest requires `Statement::bind()` or `Statement::bind_stream`",
@@ -241,6 +245,7 @@ impl Statement for ClickhouseStatement {
                 // Converting to a trait object to reduce monomorphization overhead.
                 Box::new(RecordBatchIterator::new([Ok(batch)], schema))
             }
+            Some(BindType::Failed(e)) => return Err(e),
             None => {
                 return Err(Error::with_message_and_status(
                     "streaming insert requires `Statement::bind()` or `Statement::bind_stream`",
@@ -255,7 +260,8 @@ impl Statement for ClickhouseStatement {
     /// Get the schema of the result set of the SQL query, without executing the query.
     ///
     /// Parameters bound with [`Self::bind()`] or [`Self::bind_stream()`] are sent with the query.
-    /// They stay bound for [`Self::execute()`].
+    /// They stay bound for [`Self::execute()`]. If the bound stream gives an error,
+    /// [`Self::execute()`] also gives this error.
     ///
     /// The queries that get the schema use the query ID `adbc_clickhouse.describe.<query ID>`,
     /// where `<query ID>` is [`options::QUERY_ID`]. If it is empty, the server generates an ID
@@ -299,7 +305,13 @@ impl Statement for ClickhouseStatement {
 
         // `execute()` binds the same parameters later, so a bound stream is kept as its batch.
         self.bind = match self.bind.take() {
-            Some(BindType::Stream(stream)) => read_single_batch(stream)?.map(BindType::Single),
+            Some(BindType::Stream(stream)) => match read_single_batch(stream) {
+                Ok(batch) => batch.map(BindType::Single),
+                Err(e) => {
+                    self.bind = Some(BindType::Failed(e.clone()));
+                    return Err(e);
+                }
+            },
             bind => bind,
         };
 
@@ -711,6 +723,7 @@ fn bind_query(mut query: Query, bind: Option<BindType>) -> Result<Query, Error> 
         Some(BindType::Single(args)) => {
             query = bind_record_batch(query, args)?;
         }
+        Some(BindType::Failed(e)) => return Err(e),
         None => (),
     }
 

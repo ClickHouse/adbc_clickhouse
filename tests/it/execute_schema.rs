@@ -239,6 +239,43 @@ fn bound_parameters() {
 }
 
 #[test]
+fn bound_stream_error() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+
+    let mut statement = conn.new_statement().unwrap();
+
+    // Without the bound parameter, the query would use this value of the session.
+    statement.set_sql_query("SET param_x = 99").unwrap();
+    statement.execute_update().unwrap();
+
+    statement.set_sql_query("SELECT {x:Int32} AS x").unwrap();
+
+    let params = record_batch!(("x", Int32, [1])).unwrap();
+    statement
+        .bind_stream(Box::new(RecordBatchIterator::new(
+            [
+                Ok(params.clone()),
+                Err(arrow_schema::ArrowError::ComputeError(
+                    "stream error".into(),
+                )),
+            ],
+            params.schema(),
+        )))
+        .unwrap();
+
+    let err = statement.execute_schema().unwrap_err();
+    assert!(err.message.contains("stream error"), "{err:?}");
+
+    // `execute()` gives the same error, and does not execute the query.
+    let err = statement
+        .execute()
+        .err()
+        .expect("expected `execute()` to fail");
+    assert!(err.message.contains("stream error"), "{err:?}");
+}
+
+#[test]
 fn trailing_semicolon_and_comments() {
     let db = test_database();
     let mut conn = db.new_connection().unwrap();
