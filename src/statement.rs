@@ -270,6 +270,12 @@ impl Statement for ClickhouseStatement {
     /// The Arrow format settings come from the options, not from a `SETTINGS` clause
     /// in the SQL query. With an Arrow format setting in that clause, the schema can be different
     /// from the schema of [`Self::execute()`].
+    ///
+    /// To get the schema, the server executes the scalar subqueries of the SQL query, for example
+    /// `(SELECT max(x) FROM t)`. These subqueries read their data, and their errors are returned.
+    ///
+    /// A result column with a type that `Connection::get_table_schema()` does not support gives
+    /// an error, for example `Nothing` (`SELECT NULL`), `Variant`, `Dynamic` or `Interval`.
     fn execute_schema(&mut self) -> adbc_core::error::Result<Schema> {
         // copying logic from execute
         let sql = match &self.mode {
