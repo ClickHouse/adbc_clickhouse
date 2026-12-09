@@ -1,7 +1,9 @@
 use crate::test_database;
+use adbc_clickhouse::options;
 use adbc_core::error::Status;
 use adbc_core::options::OptionStatement;
 use adbc_core::{Connection, Database, Optionable, Statement};
+use arrow_array::cast::AsArray;
 use arrow_array::{
     RecordBatch, RecordBatchIterator, RecordBatchReader, create_array, record_batch,
 };
@@ -335,5 +337,98 @@ fn uuid() {
             DataType::FixedSizeBinary(16),
             false
         )])
+    );
+}
+
+/// Get `(query_id, query)` of each finished query in `system.query_log` that matches `condition`.
+fn finished_queries(
+    conn: &mut impl Connection,
+    condition: &str,
+    params: RecordBatch,
+) -> Vec<(String, String)> {
+    let mut statement = conn.new_statement().unwrap();
+    statement
+        .set_sql_query("SYSTEM FLUSH LOGS query_log")
+        .unwrap();
+    statement.execute_update().unwrap();
+
+    statement
+        .set_sql_query(format!(
+            "SELECT query_id, query FROM system.query_log \
+             WHERE type = 'QueryFinish' AND {condition} \
+             ORDER BY event_time_microseconds"
+        ))
+        .unwrap();
+    statement.bind(params).unwrap();
+
+    let mut queries = Vec::new();
+
+    for batch in statement.execute().unwrap() {
+        let batch = batch.unwrap();
+        let query_ids = batch.column(0).as_string::<i32>();
+        let sqls = batch.column(1).as_string::<i32>();
+
+        for (query_id, sql) in query_ids.iter().zip(sqls) {
+            queries.push((query_id.unwrap().into(), sql.unwrap().into()));
+        }
+    }
+
+    queries
+}
+
+#[test]
+fn query_id() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+
+    let query_id = format!("adbc_clickhouse_test_query_{}", rand::random::<u64>());
+    let describe_query_id = format!("adbc_clickhouse.describe.{query_id}");
+
+    let mut statement = conn.new_statement().unwrap();
+    statement
+        .set_option(options::QUERY_ID.into(), query_id.as_str().into())
+        .unwrap();
+    statement.set_sql_query("SELECT 1 AS x").unwrap();
+    statement.execute_schema().unwrap();
+
+    let queries = finished_queries(
+        &mut conn,
+        "query_id IN ({query_id:String}, {describe_query_id:String})",
+        record_batch!(
+            ("query_id", Utf8, [query_id.as_str()]),
+            ("describe_query_id", Utf8, [describe_query_id.as_str()])
+        )
+        .unwrap(),
+    );
+
+    // The query of the Arrow settings, then the `DESCRIBE` query.
+    assert_eq!(queries.len(), 2, "{queries:?}");
+    assert!(
+        queries.iter().all(|(id, _)| *id == describe_query_id),
+        "{queries:?}"
+    );
+    assert_eq!(queries[1].1, "DESCRIBE (SELECT 1 AS x\n)");
+
+    // With an empty query ID, the server generates an ID for each query.
+    let alias = format!("x_{}", rand::random::<u64>());
+    statement
+        .set_option(options::QUERY_ID.into(), "".into())
+        .unwrap();
+    statement
+        .set_sql_query(format!("SELECT 1 AS {alias}"))
+        .unwrap();
+    statement.execute_schema().unwrap();
+
+    let describe = format!("DESCRIBE (SELECT 1 AS {alias}\n)");
+    let queries = finished_queries(
+        &mut conn,
+        "query = {query:String}",
+        record_batch!(("query", Utf8, [describe.as_str()])).unwrap(),
+    );
+
+    assert_eq!(queries.len(), 1, "{queries:?}");
+    assert!(
+        !queries[0].0.is_empty() && !queries[0].0.starts_with("adbc_clickhouse.describe."),
+        "{queries:?}"
     );
 }

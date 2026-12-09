@@ -256,6 +256,10 @@ impl Statement for ClickhouseStatement {
     ///
     /// Parameters bound with [`Self::bind()`] or [`Self::bind_stream()`] are sent with the query.
     /// They stay bound for [`Self::execute()`].
+    ///
+    /// The queries that get the schema use the query ID `adbc_clickhouse.describe.<query ID>`,
+    /// where `<query ID>` is [`options::QUERY_ID`]. If it is empty, the server generates an ID
+    /// for each query.
     fn execute_schema(&mut self) -> adbc_core::error::Result<Schema> {
         // copying logic from execute
         let sql = match &self.mode {
@@ -300,14 +304,29 @@ impl Statement for ClickhouseStatement {
             _ => None,
         };
 
+        // Not the query ID of the statement: if a response is dropped before its end, the server
+        // can still run that query when `execute()` sends its query, and `execute()` then fails
+        // with `QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING`.
+        // An empty query ID asks the server to generate an ID for each query.
+        let mut client = Client::clone(&self.client);
+        if let Some(query_id) = self
+            .client
+            .get_option(options::as_setting::QUERY_ID)
+            .filter(|id| !id.is_empty())
+        {
+            client.set_setting(
+                options::as_setting::QUERY_ID,
+                format!("adbc_clickhouse.describe.{query_id}"),
+            );
+        }
+
         // A trailing `;` must not be in the parentheses,
         // and a trailing line comment must not hide the closing parenthesis.
         let subquery = sql.trim_end().trim_end_matches(';');
-        let query = self.client.query_raw(&format!("DESCRIBE ({subquery}\n)"));
+        let query = client.query_raw(&format!("DESCRIBE ({subquery}\n)"));
         let query = bind_query(query, params)?;
 
-        self.tokio
-            .block_on(schema::of_query(&self.client, query, sql))
+        self.tokio.block_on(schema::of_query(&client, query, sql))
     }
 
     /// # Not Implemented
