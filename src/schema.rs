@@ -162,7 +162,7 @@ pub async fn of_table(
             Status::Internal,
         )
     })? {
-        let field = column_to_arrow(&column, &settings).map_err(|e| Error {
+        let mut field = column_to_arrow(&column, &settings).map_err(|e| Error {
             message: if let Some(db) = db {
                 format!(
                     "error mapping column {:?} of table {db:?}.{table:?}: {}",
@@ -176,6 +176,10 @@ pub async fn of_table(
             },
             ..e
         })?;
+
+        field
+            .metadata_mut()
+            .insert("CLICKHOUSE:type".to_string(), column.r#type.to_string());
 
         fields.push(field);
     }
@@ -232,13 +236,7 @@ fn column_to_arrow(column: &Column, settings: &Settings) -> Result<Field> {
         )
     })?;
 
-    let mut field = ch_field_to_arrow(settings, &column.name, &ch_type)?;
-
-    field
-        .metadata_mut()
-        .insert("CLICKHOUSE:type".to_string(), column.r#type.to_string());
-
-    Ok(field)
+    ch_field_to_arrow(settings, &column.name, &ch_type)
 }
 
 fn ch_field_to_arrow(

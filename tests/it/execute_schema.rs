@@ -10,7 +10,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use std::collections::HashMap;
 
-/// `execute_schema()` adds `CLICKHOUSE:type` metadata to each field, `execute()` does not.
+/// `get_table_schema()` adds `CLICKHOUSE:type` metadata to each field, `execute_schema()` does not.
 fn without_clickhouse_type(schema: &Schema) -> Schema {
     Schema::new(
         schema
@@ -70,7 +70,7 @@ fn select() {
         Field::new("array", DataType::new_list(DataType::UInt8, false), false),
     ]);
 
-    assert_eq!(without_clickhouse_type(&schema), expected);
+    assert_eq!(schema, expected);
 
     let reader = statement.execute().unwrap();
     assert_eq!(*reader.schema(), expected);
@@ -102,7 +102,7 @@ fn temporary_table() {
     let schema = statement.execute_schema().unwrap();
 
     assert_eq!(
-        without_clickhouse_type(&schema),
+        schema,
         Schema::new(vec![
             Field::new("id", DataType::UInt64, false),
             Field::new("name", DataType::Utf8, true),
@@ -113,8 +113,11 @@ fn temporary_table() {
 
     assert_eq!(
         schema,
-        conn.get_table_schema(None, None, "execute_schema_temporary_table")
-            .unwrap()
+        without_clickhouse_type(
+            &conn
+                .get_table_schema(None, None, "execute_schema_temporary_table")
+                .unwrap()
+        )
     );
 }
 
@@ -131,7 +134,7 @@ fn does_not_execute_query() {
     let schema = statement.execute_schema().unwrap();
 
     assert_eq!(
-        without_clickhouse_type(&schema),
+        schema,
         Schema::new(vec![Field::new("x", DataType::UInt8, false)])
     );
 
@@ -205,7 +208,7 @@ fn format_settings() {
     let schema = statement.execute_schema().unwrap();
 
     let expected = Schema::new(vec![Field::new("str", DataType::Binary, false)]);
-    assert_eq!(without_clickhouse_type(&schema), expected);
+    assert_eq!(schema, expected);
 
     let reader = statement.execute().unwrap();
     assert_eq!(*reader.schema(), expected);
@@ -226,7 +229,7 @@ fn bound_parameters() {
         .unwrap();
 
     let schema = statement.execute_schema().unwrap();
-    assert_eq!(without_clickhouse_type(&schema), expected);
+    assert_eq!(schema, expected);
 
     let params = record_batch!(("x", Int32, [2])).unwrap();
     statement
@@ -237,7 +240,7 @@ fn bound_parameters() {
         .unwrap();
 
     let schema = statement.execute_schema().unwrap();
-    assert_eq!(without_clickhouse_type(&schema), expected);
+    assert_eq!(schema, expected);
 
     // The parameters stay bound for `execute()`.
     let mut reader = statement.execute().unwrap();
@@ -305,7 +308,7 @@ fn trailing_semicolon_and_comments() {
             .unwrap_or_else(|e| panic!("{sql:?}: {e:?}"));
 
         assert_eq!(
-            without_clickhouse_type(&schema),
+            schema,
             Schema::new(vec![Field::new("x", DataType::UInt8, false)]),
             "{sql:?}"
         );
@@ -314,7 +317,7 @@ fn trailing_semicolon_and_comments() {
 
 /// Check that `execute_schema()` returns the schema of the result set of `execute()`.
 fn assert_matches_execute(statement: &mut impl Statement<Option = OptionStatement>) -> Schema {
-    let schema = without_clickhouse_type(&statement.execute_schema().unwrap());
+    let schema = statement.execute_schema().unwrap();
 
     let reader = statement.execute().unwrap();
     assert_eq!(schema, *reader.schema());
