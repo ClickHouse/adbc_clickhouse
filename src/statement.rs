@@ -75,7 +75,8 @@ enum BindType {
     Single(RecordBatch),
     Stream(Box<dyn RecordBatchReader + Send>),
     /// `execute_schema()` could not read the bound stream. The next execution returns this error,
-    /// and does not execute the query without the parameters.
+    /// and does not execute the query without the parameters. Until then, `execute_schema()`
+    /// also returns this error.
     Failed(Error),
 }
 
@@ -261,7 +262,8 @@ impl Statement for ClickhouseStatement {
     ///
     /// Parameters bound with [`Self::bind()`] or [`Self::bind_stream()`] are sent with the query.
     /// They stay bound for [`Self::execute()`]. If the bound stream gives an error,
-    /// [`Self::execute()`] also gives this error.
+    /// the next [`Self::execute()`] also gives this error, and this method gives it again
+    /// until then.
     ///
     /// The queries that get the schema use the query ID `adbc_clickhouse.describe.<query ID>`,
     /// where `<query ID>` is [`options::QUERY_ID`]. If it is empty, the server generates an ID
@@ -323,6 +325,8 @@ impl Statement for ClickhouseStatement {
 
         let params = match &self.bind {
             Some(BindType::Single(batch)) => Some(BindType::Single(batch.clone())),
+            // Do not get the schema without the parameters.
+            Some(BindType::Failed(e)) => return Err(e.clone()),
             _ => None,
         };
 

@@ -330,6 +330,10 @@ fn bound_stream_error() {
     let err = statement.execute_schema().unwrap_err();
     assert!(err.message.contains("stream error"), "{err:?}");
 
+    // `execute_schema()` gives the error again, and does not get the schema without the parameters.
+    let err = statement.execute_schema().unwrap_err();
+    assert!(err.message.contains("stream error"), "{err:?}");
+
     // `execute()` gives the same error, and does not execute the query.
     let err = statement
         .execute()
