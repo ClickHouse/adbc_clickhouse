@@ -22,6 +22,7 @@ use clickhouse::Client;
 use clickhouse::query::Query;
 
 use crate::options::OptionValueExt;
+use crate::schema;
 use crate::writer::ArrowStreamWriter;
 use crate::{AugmentedClient, Result, TokioContext, options, random_id};
 use clickhouse::_priv::sql_escape_identifier;
@@ -73,6 +74,10 @@ struct IngestOptions {
 enum BindType {
     Single(RecordBatch),
     Stream(Box<dyn RecordBatchReader + Send>),
+    /// `execute_schema()` could not read the bound stream. The next execution returns this error,
+    /// and does not execute the query without the parameters. Until then, `execute_schema()`
+    /// also returns this error.
+    Failed(Error),
 }
 
 impl ClickhouseStatement {
@@ -209,6 +214,7 @@ impl Statement for ClickhouseStatement {
                 let schema = match &self.bind {
                     Some(BindType::Stream(stream)) => stream.schema(),
                     Some(BindType::Single(batch)) => batch.schema(),
+                    Some(BindType::Failed(e)) => return Err(e.clone()),
                     None => {
                         return Err(Error::with_message_and_status(
                             "bulk ingest requires `Statement::bind()` or `Statement::bind_stream`",
@@ -240,6 +246,7 @@ impl Statement for ClickhouseStatement {
                 // Converting to a trait object to reduce monomorphization overhead.
                 Box::new(RecordBatchIterator::new([Ok(batch)], schema))
             }
+            Some(BindType::Failed(e)) => return Err(e),
             None => {
                 return Err(Error::with_message_and_status(
                     "streaming insert requires `Statement::bind()` or `Statement::bind_stream`",
@@ -251,13 +258,107 @@ impl Statement for ClickhouseStatement {
         execute_streaming_ingest(&self.client, &self.tokio, ingest, stream)
     }
 
-    /// # Not Implemented
-    /// Currently will return an error with [`Status::NotImplemented`].
+    /// Get the schema of the result set of the SQL query, without executing the query.
     ///
-    /// See the tracking issue for details and subscribe for updates:
-    /// <https://github.com/ClickHouse/adbc_clickhouse/issues/16>
+    /// Parameters bound with [`Self::bind()`] or [`Self::bind_stream()`] are sent with the query.
+    /// They stay bound for [`Self::execute()`]. If the bound stream gives an error,
+    /// the next [`Self::execute()`] also gives this error, and this method gives it again
+    /// until then.
+    ///
+    /// The queries that get the schema use the query ID `adbc_clickhouse.describe.<query ID>`,
+    /// where `<query ID>` is [`options::QUERY_ID`]. If it is empty, the server generates an ID
+    /// for each query.
+    ///
+    /// The Arrow format settings come from the options, not from a `SETTINGS` clause
+    /// in the SQL query. With an Arrow format setting in that clause, the schema can be different
+    /// from the schema of [`Self::execute()`].
+    ///
+    /// To get the schema, the server executes the scalar subqueries of the SQL query, for example
+    /// `(SELECT max(x) FROM t)`. These subqueries read their data, and their errors are returned.
+    ///
+    /// A result column with a type that `Connection::get_table_schema()` does not support gives
+    /// an error, for example `Nothing` (`SELECT NULL`), `Variant`, `Dynamic` or `Interval`.
     fn execute_schema(&mut self) -> adbc_core::error::Result<Schema> {
-        err_unimplemented!("ClickhouseStatement::execute_schema()")
+        // copying logic from execute
+        let sql = match &self.mode {
+            StatementMode::Unset => {
+                return Err(Error::with_message_and_status(
+                    "SQL query or bulk ingest options must be set before statement execution",
+                    Status::InvalidState,
+                ));
+            }
+            StatementMode::BulkIngest(_) => {
+                // (comment copied)
+                // There isn't a sensible thing to return here since bulk inserts aren't generally
+                // expected to return a result set; we could return an empty reader, but that would
+                // require adding special casing to `ArrowStreamReader`, or dynamic dispatch.
+                // https://arrow.apache.org/adbc/current/format/specification.html#bulk-data-ingestion
+                // as a result, they also don't have a sensible schema that one could return
+                return Err(Error::with_message_and_status(
+                    "no schema to return since bulk ingest may only be used with `Statement::execute_update()`",
+                    Status::InvalidState,
+                ));
+            }
+            StatementMode::SqlQuery(sql) => {
+                if is_streaming_insert(sql) {
+                    // Same as above
+                    return Err(Error::with_message_and_status(
+                        "no schema to return since bulk ingest may only be used with `Statement::execute_update()`",
+                        Status::InvalidState,
+                    ));
+                }
+                sql
+            }
+        };
+
+        // `execute()` binds the same parameters later, so a bound stream is kept as its batch.
+        self.bind = match self.bind.take() {
+            Some(BindType::Stream(stream)) => match read_single_batch(stream) {
+                Ok(batch) => batch.map(BindType::Single),
+                Err(e) => {
+                    self.bind = Some(BindType::Failed(e.clone()));
+                    return Err(e);
+                }
+            },
+            bind => bind,
+        };
+
+        let params = match &self.bind {
+            Some(BindType::Single(batch)) => Some(BindType::Single(batch.clone())),
+            // Do not get the schema without the parameters.
+            Some(BindType::Failed(e)) => return Err(e.clone()),
+            _ => None,
+        };
+
+        // Not the query ID of the statement: if a response is dropped before its end, the server
+        // can still run that query when `execute()` sends its query, and `execute()` then fails
+        // with `QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING`.
+        // An empty query ID asks the server to generate an ID for each query.
+        let mut client = Client::clone(&self.client);
+        if let Some(query_id) = self
+            .client
+            .get_option(options::as_setting::QUERY_ID)
+            .filter(|id| !id.is_empty())
+        {
+            client.set_setting(
+                options::as_setting::QUERY_ID,
+                format!("adbc_clickhouse.describe.{query_id}"),
+            );
+        }
+
+        // A trailing `;` must not be in the parentheses,
+        // and a trailing line comment must not hide the closing parenthesis.
+        let mut subquery = sql.trim_end().trim_end_matches(';').trim_end();
+
+        // A subquery cannot have a `FORMAT` clause. `execute()` sets the format itself.
+        if ends_with_ignore_ascii_case(subquery, "FORMAT ArrowStream") {
+            subquery = &subquery[..subquery.len() - "FORMAT ArrowStream".len()];
+        }
+
+        let query = client.query_raw(&format!("DESCRIBE ({subquery}\n)"));
+        let query = bind_query(query, params)?;
+
+        self.tokio.block_on(schema::of_query(&client, query))
     }
 
     /// # Not Implemented
@@ -624,27 +725,34 @@ fn bind_query(mut query: Query, bind: Option<BindType>) -> Result<Query, Error> 
         //
         // I don't think the Arrow team want to commit to those semantics until we have a
         // multi-result-set API: https://github.com/apache/arrow-adbc/pull/3871
-        Some(BindType::Stream(mut stream)) => {
-            let args = stream.next().transpose()?;
-
-            if stream.next().transpose()?.is_some() {
-                return Err(Error::with_message_and_status(
-                    "received more than one record batch from `Statement::bind_stream`",
-                    Status::InvalidData,
-                ));
-            }
-
-            if let Some(args) = args {
+        Some(BindType::Stream(stream)) => {
+            if let Some(args) = read_single_batch(stream)? {
                 query = bind_record_batch(query, args)?;
             }
         }
         Some(BindType::Single(args)) => {
             query = bind_record_batch(query, args)?;
         }
+        Some(BindType::Failed(e)) => return Err(e),
         None => (),
     }
 
     Ok(query)
+}
+
+fn read_single_batch(
+    mut stream: Box<dyn RecordBatchReader + Send>,
+) -> Result<Option<RecordBatch>, Error> {
+    let batch = stream.next().transpose()?;
+
+    if stream.next().transpose()?.is_some() {
+        return Err(Error::with_message_and_status(
+            "received more than one record batch from `Statement::bind_stream`",
+            Status::InvalidData,
+        ));
+    }
+
+    Ok(batch)
 }
 
 fn bind_record_batch(mut query: Query, batch: RecordBatch) -> Result<Query, Error> {

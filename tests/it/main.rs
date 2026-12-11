@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 mod bulk_ingest;
 mod database;
+mod execute_schema;
 mod get_table_schema;
 mod params;
 mod settings;
