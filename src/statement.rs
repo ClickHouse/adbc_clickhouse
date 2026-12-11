@@ -397,7 +397,7 @@ impl Optionable for ClickhouseStatement {
             }
             other => {
                 return Err(Error::with_message_and_status(
-                    format!("unimplemented connection option: {:?}", other.as_ref()),
+                    format!("unimplemented statement option: {:?}", other.as_ref()),
                     Status::NotImplemented,
                 ));
             }
@@ -418,7 +418,7 @@ impl Optionable for ClickhouseStatement {
             // OptionStatement::MaxProgress => {}
             OptionStatement::Other(s) => self.get_custom_option(&s),
             other => Err(Error::with_message_and_status(
-                format!("unimplemented connection option: {:?}", other.as_ref()),
+                format!("unimplemented statement option: {:?}", other.as_ref()),
                 Status::NotImplemented,
             )),
         }
