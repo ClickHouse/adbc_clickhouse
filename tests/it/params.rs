@@ -1,4 +1,5 @@
 use crate::test_database;
+use adbc_core::error::Status;
 use adbc_core::options::OptionStatement;
 use adbc_core::{Connection, Database, Optionable, Statement};
 use arrow_array::{FixedSizeBinaryArray, RecordBatch, create_array};
@@ -90,8 +91,38 @@ fn binary_strings_round_trip() {
             .collect::<Vec<_>>(),
         record_batch.schema().metadata().clone(),
     );
+
     let record_batch =
         RecordBatch::try_new(normalized_schema.into(), record_batch.columns().to_vec()).unwrap();
 
     assert_eq!(params, record_batch);
+}
+
+#[test]
+fn bind_by_name_option() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+    let mut statement = conn.new_statement().unwrap();
+
+    // The driver binds record-batch fields by name (see bind_scalar), so
+    // "true" is accepted as a no-op.
+    statement
+        .set_option(
+            OptionStatement::Other("adbc.statement.bind_by_name".into()),
+            "true".into(),
+        )
+        .unwrap();
+
+    // Binding by position is not supported.
+    assert_eq!(
+        statement
+            .set_option(
+                OptionStatement::Other("adbc.statement.bind_by_name".into()),
+                "false".into(),
+            )
+            .unwrap_err()
+            .status,
+        Status::NotImplemented,
+        "binding by position is not supported"
+    );
 }

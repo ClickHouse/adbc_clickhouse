@@ -498,6 +498,25 @@ impl ClickhouseStatement {
                     value.try_string(key)?,
                 );
             }
+                        "adbc.statement.bind_by_name" => {
+                // The driver binds record-batch fields by name (see
+                // bind_scalar), so "true" needs no extra work.
+                match value.try_string(key)?.as_str() {
+                    "true" => {}
+                    "false" => {
+                        return Err(Error::with_message_and_status(
+                            "binding by position (adbc.statement.bind_by_name=false) is not supported",
+                            Status::NotImplemented,
+                        ));
+                    }
+                    other => {
+                        return Err(Error::with_message_and_status(
+                            format!("invalid value {other:?} for adbc.statement.bind_by_name"),
+                            Status::InvalidArguments,
+                        ));
+                    }
+                }
+            }
             other => {
                 return Err(Error::with_message_and_status(
                     format!("unexpected statement option {other:?}"),
