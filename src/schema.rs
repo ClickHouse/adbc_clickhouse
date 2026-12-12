@@ -38,6 +38,8 @@ struct Settings {
     /// <https://clickhouse.com/docs/operations/settings/formats#output_format_arrow_use_64_bit_indexes_for_dictionary>
     #[serde(deserialize_with = "deserialize_bool_setting")]
     use_64_bit_indexes_for_dictionary: bool,
+    /// The server writes the session time zone into the Arrow type of a `DateTime64` with no time zone.
+    session_timezone: String,
 }
 
 impl Default for Settings {
@@ -56,6 +58,7 @@ impl Default for Settings {
             low_cardinality_as_dictionary: false,
             use_signed_indexes_for_dictionary: false,
             use_64_bit_indexes_for_dictionary: false,
+            session_timezone: "UTC".to_string(),
         }
     }
 }
@@ -89,6 +92,8 @@ impl Settings {
 
             pushed = true;
         }
+
+        sql.push_str(", timezone() AS session_timezone");
 
         client
             .query_raw(&sql)
@@ -244,7 +249,7 @@ fn ch_type_to_arrow(
         DataTypeNode::Date32 => Ok(DataType::Date32),
         // https://github.com/ClickHouse/ClickHouse/blob/3196ab525aa6f1fef8d367db7610b765f7737f01/src/Processors/Formats/Impl/CHColumnToArrowColumn.cpp#L87C1-L87C114
         DataTypeNode::DateTime(_) => Ok(DataType::UInt32),
-        DataTypeNode::DateTime64(precision, tz) => arrow_timestamp(precision, tz),
+        DataTypeNode::DateTime64(precision, tz) => arrow_timestamp(settings, precision, tz),
         // No mappings in CHColumnToArrowColumn.cpp
         // DataTypeNode::Time => {}
         // DataTypeNode::Time64(_) => {}
@@ -325,7 +330,11 @@ fn arrow_decimal(scale: &u8, precision: &u8, kind: &DecimalType) -> Result<DataT
     }
 }
 
-fn arrow_timestamp(precision: &DateTimePrecision, tz: &Option<String>) -> Result<DataType> {
+fn arrow_timestamp(
+    settings: &Settings,
+    precision: &DateTimePrecision,
+    tz: &Option<String>,
+) -> Result<DataType> {
     // https://github.com/ClickHouse/ClickHouse/blob/3196ab525aa6f1fef8d367db7610b765f7737f01/src/Processors/Formats/Impl/CHColumnToArrowColumn.cpp#L927
     let time_unit = match precision {
         DateTimePrecision::Precision0 => TimeUnit::Second,
@@ -338,10 +347,9 @@ fn arrow_timestamp(precision: &DateTimePrecision, tz: &Option<String>) -> Result
         _ => TimeUnit::Nanosecond,
     };
 
-    Ok(DataType::Timestamp(
-        time_unit,
-        tz.as_deref().map(Into::into),
-    ))
+    let tz = tz.as_deref().unwrap_or(&settings.session_timezone);
+
+    Ok(DataType::Timestamp(time_unit, Some(tz.into())))
 }
 
 fn arrow_map(
