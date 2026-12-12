@@ -142,7 +142,11 @@ pub async fn of_table(
             } else {
                 format!("error retrieving schema of table {table:?}: {e}")
             },
-            Status::Internal,
+            if is_unknown_table(&e) {
+                Status::NotFound
+            } else {
+                Status::Internal
+            },
         )
     })? {
         let field = column_to_arrow(&column, &settings).map_err(|e| Error {
@@ -164,6 +168,19 @@ pub async fn of_table(
     }
 
     Ok(Schema::new(fields))
+}
+
+/// `UNKNOWN_TABLE` (60) or `UNKNOWN_DATABASE` (81). The reason is the response body
+/// (`Code: 60. DB::Exception: ...`), or only the exception code when the body is empty.
+fn is_unknown_table(e: &clickhouse::error::Error) -> bool {
+    let clickhouse::error::Error::BadResponse(reason) = e else {
+        return false;
+    };
+
+    let code = reason.strip_prefix("Code: ").unwrap_or(reason);
+    let code = code.split(|c: char| !c.is_ascii_digit()).next();
+
+    matches!(code, Some("60" | "81"))
 }
 
 fn column_to_arrow(column: &Column, settings: &Settings) -> Result<Field> {
