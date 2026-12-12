@@ -222,3 +222,105 @@ fn unsupported_options() {
         "temporary table ingest not yet implemented"
     );
 }
+
+#[test]
+fn append_error_statuses() {
+    let db = test_database();
+    let mut conn = db.new_connection().unwrap();
+
+    let mut create_table = conn.new_statement().unwrap();
+
+    create_table
+        .set_sql_query(
+            "CREATE OR REPLACE TABLE adbc_clickhouse_test.append_error_statuses(id Int64) ENGINE = MergeTree ORDER BY id",
+        )
+        .unwrap();
+
+    let mut create_db = conn.new_statement().unwrap();
+
+    create_db
+        .set_sql_query("CREATE DATABASE IF NOT EXISTS adbc_clickhouse_test")
+        .unwrap();
+
+    create_db.execute().unwrap();
+    create_table.execute_update().unwrap();
+
+    let id_only = RecordBatch::try_new(
+        Schema::new(vec![Field::new("id", DataType::Int64, false)]).into(),
+        vec![create_array!(Int64, [1])],
+    )
+    .unwrap();
+
+    let id_and_extra = RecordBatch::try_new(
+        Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("extra", DataType::Int64, false),
+        ])
+        .into(),
+        vec![create_array!(Int64, [1]), create_array!(Int64, [2])],
+    )
+    .unwrap();
+
+    let other_column = RecordBatch::try_new(
+        Schema::new(vec![Field::new("other", DataType::Int64, false)]).into(),
+        vec![create_array!(Int64, [1])],
+    )
+    .unwrap();
+
+    for (table, batch, expected) in [
+        ("no_such_table", &id_only, Status::NotFound),
+        (
+            "append_error_statuses",
+            &id_and_extra,
+            Status::AlreadyExists,
+        ),
+        (
+            "append_error_statuses",
+            &other_column,
+            Status::AlreadyExists,
+        ),
+    ] {
+        let mut insert = conn.new_statement().unwrap();
+
+        insert
+            .set_option(
+                OptionStatement::TargetDbSchema,
+                "adbc_clickhouse_test".into(),
+            )
+            .unwrap();
+
+        insert
+            .set_option(OptionStatement::TargetTable, table.into())
+            .unwrap();
+
+        insert
+            .set_option(OptionStatement::IngestMode, IngestMode::Append.into())
+            .unwrap();
+
+        insert.bind(batch.clone()).unwrap();
+
+        let err = insert.execute_update().unwrap_err();
+
+        assert_eq!(err.status, expected, "table {table:?}: {}", err.message);
+    }
+
+    let mut insert = conn.new_statement().unwrap();
+
+    insert
+        .set_option(OptionStatement::TargetDbSchema, "no_such_database".into())
+        .unwrap();
+
+    insert
+        .set_option(OptionStatement::TargetTable, "foo".into())
+        .unwrap();
+
+    insert
+        .set_option(OptionStatement::IngestMode, IngestMode::Append.into())
+        .unwrap();
+
+    insert.bind(id_only).unwrap();
+
+    let err = insert.execute_update().unwrap_err();
+
+    assert_eq!(err.status, Status::NotFound, "{}", err.message);
+}

@@ -927,6 +927,8 @@ fn execute_streaming_ingest(
     // but that results in a larger generated future type
     let _guard = tokio.enter();
 
+    let is_bulk_ingest = ingest.collection_name.is_some();
+
     let insert = client
         .insert_formatted_with(ingest.sql)
         // Clients will expect the insert to be fully committed by the time this returns (?)
@@ -949,14 +951,43 @@ fn execute_streaming_ingest(
     let mut insert = writer.finish()?;
 
     tokio.block_on(insert.end()).map_err(|e| {
-        Error::with_message_and_status(
-            format!("error finishing streaming insert: {e}"),
-            Status::Internal,
-        )
+        let status = if is_bulk_ingest {
+            ingest_error_status(&e)
+        } else {
+            Status::Internal
+        };
+
+        Error::with_message_and_status(format!("error finishing streaming insert: {e}"), status)
     })?;
 
     // FIXME: add support for parsing the `X-ClickHouse-Summary` header
     Ok(None)
+}
+
+/// Maps the server exception of a bulk ingest in append mode to the status that ADBC defines:
+/// [`Status::NotFound`] if the table does not exist,
+/// [`Status::AlreadyExists`] if the data does not match the schema of the table.
+fn ingest_error_status(e: &clickhouse::error::Error) -> Status {
+    let clickhouse::error::Error::BadResponse(reason) = e else {
+        return Status::Internal;
+    };
+
+    // The reason is the response body (`Code: 60. DB::Exception: ...`),
+    // or only the code if the body is empty.
+    let code = reason
+        .strip_prefix("Code: ")
+        .unwrap_or(reason)
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|code| code.parse::<u32>().ok());
+
+    match code {
+        // UNKNOWN_TABLE, UNKNOWN_DATABASE
+        Some(60 | 81) => Status::NotFound,
+        // NO_SUCH_COLUMN_IN_TABLE
+        Some(16) => Status::AlreadyExists,
+        _ => Status::Internal,
+    }
 }
 
 fn fetch_blocking(
