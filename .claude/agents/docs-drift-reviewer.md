@@ -73,7 +73,7 @@ Keep the changelog out of the drift decision. `AGENTS.md` says that a PR does no
 | `Cargo.toml` | The crate name and version, `crate-type`, the features and what each one enables in the `clickhouse` crate, and the dependencies whose types are in the public API (`adbc_core`, `arrow-*`). |
 | `rust-toolchain.toml` | The pinned toolchain, which is the MSRV of the README. |
 
-A key that the code handles, or a trait method that the driver implements, is a signal of the public surface. It is not proof that the key or the method needs docs. Follow the changed code to the existing text that names it, or to a list or a catch-all claim that covers it (for example "All other options will currently return an error with `NotImplemented`" in the `set_option()` rustdoc).
+A key that the code handles, or a trait method that the driver implements, is a signal of the public surface. It is not proof that the key or the method needs docs. Follow the changed code to the existing text that names it, or to a list or a catch-all claim that includes it. For example, the `set_option()` rustdoc of `ClickhouseStatement` says "Any custom option string not explicitly supported will return an error with [`Status::NotImplemented`]" and "All other options will currently return an error with [`Status::NotImplemented`]". When such a key or option starts to work, that claim becomes wrong.
 
 ## What counts as docs drift
 
@@ -98,13 +98,13 @@ A change of the docs alone is in scope too. When the diff adds or changes a stat
 
 The docs have no full type-mapping reference. Result types come from the server's `ArrowStream` output, and the crate docs link the ClickHouse Arrow format docs. A change of one mapping in `get_table_schema()` or of a result type is drift only when it invalidates an existing claim, for example the UTF-8 default for `String` or `FixedString(N)` as binary. Do not require a new type-mapping section.
 
-Existing docs can already cover the change. Do not require a file to be touched in the same PR when its text remains accurate. When the PR documents the changed behavior in the rustdoc of the item that it changes, that covers the item. That rustdoc must also lose the text that the change makes wrong, for example a `# Not Implemented` section. Report another place (an option constant, the crate docs, the README) only when its existing text becomes wrong or incomplete:
+Existing docs can already cover the change. Do not require a file to be touched in the same PR when its text remains accurate and complete. When the PR documents the changed behavior in the rustdoc of the item that it changes, that covers the item. That rustdoc must also lose the text that the change makes wrong, for example a `# Not Implemented` section. Report another place (an option constant, the crate docs, the README) only when its existing text becomes wrong or incomplete:
 
 - a claim that the change contradicts;
-- a list of supported items (options, ingest modes, features, types) that now leaves out a new item or still names a removed one;
+- a list of supported items (options, ingest modes, features) that now leaves out a new item or still names a removed one;
 - a copy of text that `README.md` and the crate docs share, when the PR changes only one copy.
 
-Do not ask for the same explanation again in another place. Ignore internal refactors, test-only changes, CI-only changes, routine version bumps and dependency upgrades, and performance-only work that does not alter user guidance.
+In other cases, do not ask for the same explanation again in another place. A new option constant is not "another place": it needs its own rustdoc. Ignore internal refactors, test-only changes, CI-only changes, routine version bumps and dependency upgrades, and performance-only work that does not alter user guidance.
 
 The review is PR-scoped. Do not attach unrelated base-branch omissions, old version pins, wrong names in the docs, or existing differences between `README.md` and the crate docs to this PR. When the change affects an existing contradiction, check the affected claims consistently. In report-only mode, omit a finding if you cannot confidently name both the changed user behavior (or the changed docs statement) and its owning docs location.
 
